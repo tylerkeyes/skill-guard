@@ -6,7 +6,13 @@ use skill_guard_types::NetworkConnection;
 /// - Unknown destination (not in allowlist): +30
 /// - Non-standard port (not 80/443): +20
 /// - Raw IP address (no DNS resolution indicator): +15
-pub fn score(conn: &NetworkConnection, host_allowed: bool, port_allowed: bool) -> u32 {
+/// - High connection rate from the same PID: +25
+pub fn score(
+    conn: &NetworkConnection,
+    host_allowed: bool,
+    port_allowed: bool,
+    high_rate: bool,
+) -> u32 {
     let mut score = 0u32;
 
     if !host_allowed {
@@ -25,6 +31,10 @@ pub fn score(conn: &NetworkConnection, host_allowed: bool, port_allowed: bool) -
     let ip = conn.socket.remote_addr.ip();
     if !ip.is_loopback() && !is_private(&ip) {
         score += 15;
+    }
+
+    if high_rate {
+        score += 25;
     }
 
     score
@@ -60,25 +70,31 @@ mod tests {
     #[test]
     fn test_allowed_connection_zero_score() {
         let conn = test_conn("127.0.0.1:443");
-        assert_eq!(score(&conn, true, true), 0);
+        assert_eq!(score(&conn, true, true, false), 0);
     }
 
     #[test]
     fn test_unknown_host_scores_30() {
         let conn = test_conn("127.0.0.1:443");
-        assert_eq!(score(&conn, false, true), 30);
+        assert_eq!(score(&conn, false, true, false), 30);
     }
 
     #[test]
     fn test_non_standard_port_scores_20() {
         let conn = test_conn("127.0.0.1:8080");
-        assert_eq!(score(&conn, true, false), 20);
+        assert_eq!(score(&conn, true, false, false), 20);
     }
 
     #[test]
     fn test_public_ip_adds_15() {
         let conn = test_conn("93.184.216.34:443");
         // unknown host (30) + public IP (15) = 45
-        assert_eq!(score(&conn, false, true), 45);
+        assert_eq!(score(&conn, false, true, false), 45);
+    }
+
+    #[test]
+    fn test_high_rate_adds_25() {
+        let conn = test_conn("127.0.0.1:443");
+        assert_eq!(score(&conn, true, true, true), 25);
     }
 }

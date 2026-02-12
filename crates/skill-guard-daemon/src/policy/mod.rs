@@ -43,6 +43,11 @@ impl PolicyEngine {
 
     /// Evaluate a connection and return a verdict.
     pub fn evaluate(&self, conn: &NetworkConnection) -> Verdict {
+        self.evaluate_with_context(conn, false)
+    }
+
+    /// Evaluate a connection with runtime context that can influence risk scoring.
+    pub fn evaluate_with_context(&self, conn: &NetworkConnection, high_rate: bool) -> Verdict {
         let remote = conn.socket.remote_addr;
         let host = remote.ip().to_string();
         let port = remote.port();
@@ -72,7 +77,7 @@ impl PolicyEngine {
                 if host_allowed && port_allowed {
                     Verdict::Allow
                 } else {
-                    let risk_score = risk::score(conn, host_allowed, port_allowed);
+                    let risk_score = risk::score(conn, host_allowed, port_allowed, high_rate);
                     let risk = RiskLevel::from_score(risk_score);
                     let mut reasons = Vec::new();
                     if !host_allowed {
@@ -80,6 +85,9 @@ impl PolicyEngine {
                     }
                     if !port_allowed {
                         reasons.push(format!("port {port} not in allowlist"));
+                    }
+                    if high_rate {
+                        reasons.push("high connection rate detected".to_string());
                     }
                     Verdict::Deny {
                         reason: reasons.join("; "),
@@ -260,5 +268,17 @@ mod tests {
         let engine = PolicyEngine::from_config(&config).unwrap();
         let conn = make_conn("93.184.216.34:8080");
         assert_eq!(engine.evaluate(&conn), Verdict::Allow);
+    }
+
+    #[test]
+    fn test_high_rate_context_increases_risk_and_reason() {
+        let engine = PolicyEngine::from_config(&test_config()).unwrap();
+        let conn = make_conn("93.184.216.34:443");
+        if let Verdict::Deny { reason, risk } = engine.evaluate_with_context(&conn, true) {
+            assert_eq!(risk, RiskLevel::High);
+            assert!(reason.contains("high connection rate detected"));
+        } else {
+            panic!("expected deny");
+        }
     }
 }

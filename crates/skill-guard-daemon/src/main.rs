@@ -16,6 +16,8 @@ use skill_guard_types::{Alert, NetworkConnection, Verdict};
 use std::path::PathBuf;
 use std::time::SystemTime;
 use tokio::signal;
+#[cfg(unix)]
+use tokio::signal::unix::{signal as unix_signal, SignalKind};
 use tokio::time::{interval, Duration};
 use tracing::{error, info};
 
@@ -84,7 +86,12 @@ async fn main() -> Result<()> {
     let min_severity = config.notifications.parsed_min_severity()?;
 
     // Initialize logging (hold guard for lifetime of program)
-    let _log_guard = logging::init(&config.daemon.log_file, &config.daemon.log_level)?;
+    let _log_guard = logging::init(
+        &config.daemon.log_file,
+        &config.daemon.log_level,
+        config.daemon.log_rotation_max_bytes,
+        config.daemon.log_rotation_keep_files,
+    )?;
 
     // Check privileges
     daemon::check_privileges()?;
@@ -97,9 +104,15 @@ async fn main() -> Result<()> {
     let policy = PolicyEngine::from_config(&config.policy)?;
     let dispatcher = AlertDispatcher::new(config.notifications.enabled, min_severity);
     let mut state = DaemonState::new(config.notifications.cooldown_seconds);
+    #[cfg(feature = "endpoint-security")]
+    {
+        let es_monitor = crate::monitor::es_monitor::EndpointSecurityMonitor::new();
+        es_monitor.start()?;
+    }
 
     let poll_duration = Duration::from_millis(config.daemon.poll_interval_ms);
     let mut poll_timer = interval(poll_duration);
+    let mut shutdown = Box::pin(shutdown_signal());
 
     info!(
         "skill-guard daemon running (poll interval: {}ms)",
@@ -113,8 +126,10 @@ async fn main() -> Result<()> {
                     error!(error = %e, "poll cycle error");
                 }
             }
-            _ = signal::ctrl_c() => {
-                info!("received shutdown signal, exiting");
+            result = &mut shutdown => {
+                if let Err(e) = result {
+                    error!(error = %e, "shutdown signal handler error");
+                }
                 break;
             }
         }
@@ -122,6 +137,29 @@ async fn main() -> Result<()> {
 
     info!("skill-guard daemon stopped");
     Ok(())
+}
+
+async fn shutdown_signal() -> Result<()> {
+    #[cfg(unix)]
+    {
+        let mut sigterm = unix_signal(SignalKind::terminate())?;
+        tokio::select! {
+            _ = signal::ctrl_c() => {
+                info!("received SIGINT, exiting");
+            }
+            _ = sigterm.recv() => {
+                info!("received SIGTERM, exiting");
+            }
+        }
+        return Ok(());
+    }
+
+    #[allow(unreachable_code)]
+    {
+        signal::ctrl_c().await?;
+        info!("received shutdown signal, exiting");
+        Ok(())
+    }
 }
 
 fn poll_cycle(
@@ -161,6 +199,7 @@ fn poll_cycle(
             if socket.remote_addr.ip().is_loopback() && socket.local_addr.ip().is_loopback() {
                 continue;
             }
+            let high_rate = state.record_connection(pid);
 
             let conn = NetworkConnection {
                 pid,
@@ -169,7 +208,7 @@ fn poll_cycle(
                 first_seen: SystemTime::now(),
             };
 
-            let verdict = policy.evaluate(&conn);
+            let verdict = policy.evaluate_with_context(&conn, high_rate);
 
             if let Verdict::Deny {
                 ref reason,

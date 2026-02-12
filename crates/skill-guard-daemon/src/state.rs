@@ -94,3 +94,89 @@ impl DaemonState {
         new_sockets
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use skill_guard_types::{SocketFamily, SocketState};
+    use std::net::SocketAddr;
+
+    fn socket(local: &str, remote: &str) -> SocketInfo {
+        SocketInfo {
+            family: SocketFamily::IPv4,
+            local_addr: local.parse::<SocketAddr>().unwrap(),
+            remote_addr: remote.parse::<SocketAddr>().unwrap(),
+            state: SocketState::Established,
+        }
+    }
+
+    fn conn(pid: i32, process_name: &str, remote: &str) -> NetworkConnection {
+        NetworkConnection {
+            pid,
+            process_name: process_name.to_string(),
+            socket: socket("127.0.0.1:50000", remote),
+            first_seen: std::time::SystemTime::now(),
+        }
+    }
+
+    fn process(pid: i32, name: &str) -> ProcessInfo {
+        ProcessInfo {
+            pid,
+            name: name.to_string(),
+            exe_path: None,
+            parent_pid: None,
+        }
+    }
+
+    #[test]
+    fn test_update_sockets_detects_new_connections_and_ignores_removed() {
+        let mut state = DaemonState::new(60);
+        let pid = 42;
+        let s1 = socket("127.0.0.1:50001", "1.1.1.1:443");
+        let s2 = socket("127.0.0.1:50002", "2.2.2.2:443");
+
+        let first = state.update_sockets(pid, HashSet::from([s1.clone()]));
+        assert_eq!(first.len(), 1);
+        assert!(first.contains(&s1));
+
+        let second = state.update_sockets(pid, HashSet::from([s1.clone()]));
+        assert!(second.is_empty());
+
+        let third = state.update_sockets(pid, HashSet::from([s2.clone()]));
+        assert_eq!(third.len(), 1);
+        assert!(third.contains(&s2));
+        assert_eq!(state.connections.get(&pid).unwrap().len(), 1);
+        assert!(state.connections.get(&pid).unwrap().contains(&s2));
+    }
+
+    #[test]
+    fn test_should_alert_respects_cooldown() {
+        let mut state = DaemonState::new(60);
+        let c = conn(100, "curl", "93.184.216.34:443");
+
+        assert!(state.should_alert(&c));
+        assert!(!state.should_alert(&c));
+    }
+
+    #[test]
+    fn test_update_processes_removes_stale_pid_state() {
+        let mut state = DaemonState::new(60);
+        state.update_processes(vec![process(1, "curl"), process(2, "node")]);
+        state.update_sockets(1, HashSet::from([socket("127.0.0.1:51001", "1.1.1.1:443")]));
+        state.update_sockets(2, HashSet::from([socket("127.0.0.1:51002", "2.2.2.2:443")]));
+        let removed_pid_conn = conn(2, "node", "2.2.2.2:443");
+
+        assert!(state.should_alert(&removed_pid_conn));
+        assert!(!state.should_alert(&removed_pid_conn));
+
+        state.update_processes(vec![process(1, "curl")]);
+
+        assert!(state.processes.contains_key(&1));
+        assert!(!state.processes.contains_key(&2));
+        assert!(state.connections.contains_key(&1));
+        assert!(!state.connections.contains_key(&2));
+
+        // Stale PID alert state should be dropped with process cleanup.
+        assert!(state.should_alert(&removed_pid_conn));
+    }
+}

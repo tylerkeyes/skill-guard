@@ -6,7 +6,7 @@ pub fn check_privileges() -> Result<()> {
     if !nix_is_root() {
         anyhow::bail!(
             "skill-guard requires root privileges to inspect process sockets.\n\
-             Run with: sudo cargo run -- [config_path]"
+             Run with: sudo cargo run -- --config /path/to/skill-guard.toml"
         );
     }
     Ok(())

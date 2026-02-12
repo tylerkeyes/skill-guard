@@ -16,6 +16,10 @@ pub struct DaemonConfig {
     pub poll_interval_ms: u64,
     pub log_file: PathBuf,
     pub log_level: String,
+    #[serde(default = "default_log_rotation_max_bytes")]
+    pub log_rotation_max_bytes: u64,
+    #[serde(default = "default_log_rotation_keep_files")]
+    pub log_rotation_keep_files: usize,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -61,6 +65,14 @@ fn user_config_path() -> Option<PathBuf> {
         .map(|h| PathBuf::from(h).join(".config/skill-guard/skill-guard.toml"))
 }
 
+fn default_log_rotation_max_bytes() -> u64 {
+    10 * 1024 * 1024
+}
+
+fn default_log_rotation_keep_files() -> usize {
+    5
+}
+
 impl Config {
     pub fn load(path: &Path) -> Result<Self> {
         let content = std::fs::read_to_string(path)
@@ -83,6 +95,8 @@ impl Config {
                 poll_interval_ms: 500,
                 log_file: PathBuf::from("/usr/local/var/log/skill-guard/daemon.log"),
                 log_level: "info".into(),
+                log_rotation_max_bytes: default_log_rotation_max_bytes(),
+                log_rotation_keep_files: default_log_rotation_keep_files(),
             },
             processes: ProcessConfig {
                 watch: vec![
@@ -135,21 +149,37 @@ impl Config {
     /// 4. Merge CLI-specified config file (errors if specified but missing)
     /// 5. Apply CLI log_level override
     pub fn load_layered(cli_path: Option<&Path>, cli_log_level: Option<&str>) -> Result<Self> {
+        let user_path = user_config_path();
+        Self::load_layered_with_paths(
+            Some(Path::new("/etc/skill-guard/skill-guard.toml")),
+            user_path.as_deref(),
+            cli_path,
+            cli_log_level,
+        )
+    }
+
+    fn load_layered_with_paths(
+        system_path: Option<&Path>,
+        user_path: Option<&Path>,
+        cli_path: Option<&Path>,
+        cli_log_level: Option<&str>,
+    ) -> Result<Self> {
         let mut config = Config::default_config();
 
         // Layer 2: system config
-        let system_path = Path::new("/etc/skill-guard/skill-guard.toml");
-        if system_path.exists() {
-            let system_config = Config::load(system_path)
-                .with_context(|| "loading system config from /etc/skill-guard/skill-guard.toml")?;
-            config.merge(system_config);
+        if let Some(path) = system_path {
+            if path.exists() {
+                let system_config = Config::load(path)
+                    .with_context(|| format!("loading system config from {}", path.display()))?;
+                config.merge(system_config);
+            }
         }
 
         // Layer 3: user config
-        if let Some(user_path) = user_config_path() {
-            if user_path.exists() {
-                let user_config = Config::load(&user_path)
-                    .with_context(|| format!("loading user config from {}", user_path.display()))?;
+        if let Some(path) = user_path {
+            if path.exists() {
+                let user_config = Config::load(path)
+                    .with_context(|| format!("loading user config from {}", path.display()))?;
                 config.merge(user_config);
             }
         }
@@ -248,5 +278,78 @@ mod tests {
         let mut config = Config::default_config();
         config.policy.mode = "allow-all".into();
         assert!(config.validate().is_err());
+    }
+
+    fn write_test_config(
+        path: &Path,
+        poll_interval_ms: u64,
+        log_level: &str,
+        watch: &str,
+        allow_host: &str,
+    ) {
+        let contents = format!(
+            r#"[daemon]
+poll_interval_ms = {poll_interval_ms}
+log_file = "/tmp/skill-guard-test.log"
+log_level = "{log_level}"
+log_rotation_max_bytes = 1048576
+log_rotation_keep_files = 3
+
+[processes]
+watch = ["{watch}"]
+
+[policy]
+mode = "default-deny"
+
+[policy.allow]
+hosts = ["{allow_host}"]
+ports = [443]
+
+[policy.block]
+hosts = ["*.ngrok.io"]
+severity = "high"
+
+[notifications]
+enabled = true
+min_severity = "medium"
+cooldown_seconds = 60
+"#
+        );
+        std::fs::write(path, contents).unwrap();
+    }
+
+    #[test]
+    fn test_layered_precedence_system_user_cli_and_log_level_override() {
+        let base = std::env::temp_dir().join(format!(
+            "skill-guard-config-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&base).unwrap();
+
+        let system_path = base.join("system.toml");
+        let user_path = base.join("user.toml");
+        let cli_path = base.join("cli.toml");
+
+        write_test_config(&system_path, 700, "warn", "system-proc", "127.0.0.1");
+        write_test_config(&user_path, 900, "info", "user-proc", "192.168.0.0/16");
+        write_test_config(&cli_path, 1100, "debug", "cli-proc", "*.github.com");
+
+        let config = Config::load_layered_with_paths(
+            Some(&system_path),
+            Some(&user_path),
+            Some(&cli_path),
+            Some("error"),
+        )
+        .unwrap();
+
+        assert_eq!(config.daemon.poll_interval_ms, 1100);
+        assert_eq!(config.processes.watch, vec!["cli-proc".to_string()]);
+        assert_eq!(config.policy.allow.hosts, vec!["*.github.com".to_string()]);
+        assert_eq!(config.daemon.log_level, "error");
+
+        std::fs::remove_dir_all(base).unwrap();
     }
 }

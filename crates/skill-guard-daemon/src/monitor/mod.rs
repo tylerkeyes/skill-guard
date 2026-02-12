@@ -1,3 +1,5 @@
+#[cfg(feature = "endpoint-security")]
+pub mod es_monitor;
 pub mod process_tracker;
 pub mod socket_poller;
 
