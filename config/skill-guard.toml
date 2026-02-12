@@ -1,0 +1,24 @@
+[daemon]
+poll_interval_ms = 500
+log_file = "/usr/local/var/log/skill-guard/daemon.log"
+log_level = "info"
+
+[processes]
+watch = ["claude", "node", "python3", "curl", "wget"]
+
+[policy]
+mode = "default-deny"
+
+[policy.allow]
+hosts = ["*.anthropic.com", "*.github.com", "*.githubusercontent.com",
+         "*.npmjs.org", "*.pypi.org", "127.0.0.1", "::1"]
+ports = [443, 80]
+
+[policy.block]
+hosts = ["*.ngrok.io", "*.serveo.net"]
+severity = "high"
+
+[notifications]
+enabled = true
+min_severity = "medium"
+cooldown_seconds = 60

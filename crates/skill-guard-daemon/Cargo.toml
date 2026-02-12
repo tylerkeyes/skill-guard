@@ -1,0 +1,22 @@
+[package]
+name = "skill-guard-daemon"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+skill-guard-types = { path = "../skill-guard-types" }
+tokio = { version = "1", features = ["full"] }
+sysinfo = "0.31"
+libproc = "0.14"
+toml = "0.8"
+serde = { version = "1", features = ["derive"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["json", "env-filter"] }
+tracing-appender = "0.2"
+mac-notification-sys = "0.6"
+anyhow = "1"
+lru = "0.12"
+libc = "0.2"
+
+[features]
+endpoint-security = []
