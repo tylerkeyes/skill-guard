@@ -2,8 +2,8 @@ use anyhow::Result;
 use libproc::file_info::{pidfdinfo, ListFDs, ProcFDType};
 use libproc::net_info::{SocketFDInfo, SocketInfoKind, TcpSIState};
 use libproc::proc_pid::listpidinfo;
-use libproc::task_info::TaskAllInfo;
 use libproc::proc_pid::pidinfo;
+use libproc::task_info::TaskAllInfo;
 use skill_guard_types::{SocketFamily, SocketInfo, SocketState};
 use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -72,8 +72,8 @@ impl SocketPoller {
                 };
                 (
                     SocketFamily::IPv4,
-                    SocketAddr::new(local_ip, in_info.insi_lport as u16),
-                    SocketAddr::new(remote_ip, in_info.insi_fport as u16),
+                    SocketAddr::new(local_ip, u16::from_be(in_info.insi_lport as u16)),
+                    SocketAddr::new(remote_ip, u16::from_be(in_info.insi_fport as u16)),
                 )
             } else if in_info.insi_vflag == 6 {
                 // IPv6
@@ -87,8 +87,8 @@ impl SocketPoller {
                 };
                 (
                     SocketFamily::IPv6,
-                    SocketAddr::new(local_ip, in_info.insi_lport as u16),
-                    SocketAddr::new(remote_ip, in_info.insi_fport as u16),
+                    SocketAddr::new(local_ip, u16::from_be(in_info.insi_lport as u16)),
+                    SocketAddr::new(remote_ip, u16::from_be(in_info.insi_fport as u16)),
                 )
             } else {
                 trace!(pid, vflag = in_info.insi_vflag, "unknown address family");

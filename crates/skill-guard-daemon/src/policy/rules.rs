@@ -1,41 +1,143 @@
 use crate::config::PolicyConfig;
+use anyhow::Result;
 use skill_guard_types::RiskLevel;
+use std::net::IpAddr;
+
+/// A parsed CIDR range (e.g. "10.0.0.0/8" or "fd00::/8").
+#[derive(Debug, Clone)]
+pub struct CidrRange {
+    network: IpAddr,
+    prefix_len: u8,
+}
+
+impl CidrRange {
+    /// Parse a CIDR string like "10.0.0.0/8" or "fd00::/8".
+    /// Returns `None` if the format is invalid.
+    pub fn parse(s: &str) -> Option<Self> {
+        let (ip_str, prefix_str) = s.split_once('/')?;
+        let ip: IpAddr = ip_str.parse().ok()?;
+        let prefix_len: u8 = prefix_str.parse().ok()?;
+
+        // Validate prefix length
+        let max_prefix = match ip {
+            IpAddr::V4(_) => 32,
+            IpAddr::V6(_) => 128,
+        };
+        if prefix_len > max_prefix {
+            return None;
+        }
+
+        // Mask the IP to its network address
+        let network = apply_mask(ip, prefix_len);
+        Some(Self {
+            network,
+            prefix_len,
+        })
+    }
+
+    /// Returns true if `ip` falls within this CIDR range.
+    pub fn contains(&self, ip: IpAddr) -> bool {
+        // Must be same address family
+        match (&self.network, &ip) {
+            (IpAddr::V4(_), IpAddr::V6(_)) | (IpAddr::V6(_), IpAddr::V4(_)) => false,
+            _ => apply_mask(ip, self.prefix_len) == self.network,
+        }
+    }
+}
+
+/// Apply a prefix-length mask to an IP address, zeroing out host bits.
+fn apply_mask(ip: IpAddr, prefix_len: u8) -> IpAddr {
+    match ip {
+        IpAddr::V4(v4) => {
+            let bits = u32::from(v4);
+            let mask = if prefix_len == 0 {
+                0u32
+            } else {
+                !0u32 << (32 - prefix_len)
+            };
+            IpAddr::V4((bits & mask).into())
+        }
+        IpAddr::V6(v6) => {
+            let bits = u128::from(v6);
+            let mask = if prefix_len == 0 {
+                0u128
+            } else {
+                !0u128 << (128 - prefix_len)
+            };
+            IpAddr::V6((bits & mask).into())
+        }
+    }
+}
 
 /// Compiled set of allow/block rules.
 pub struct RuleSet {
     allow_hosts: Vec<String>,
+    allow_cidrs: Vec<CidrRange>,
     allow_ports: Vec<u16>,
     block_hosts: Vec<(String, RiskLevel)>,
+    block_cidrs: Vec<(CidrRange, RiskLevel)>,
 }
 
 impl RuleSet {
-    pub fn from_config(config: &PolicyConfig) -> Self {
-        let block_hosts = config
-            .block
-            .as_ref()
-            .map(|b| {
-                let severity = match b.severity.as_deref() {
-                    Some("critical") => RiskLevel::Critical,
-                    Some("high") => RiskLevel::High,
-                    Some("low") => RiskLevel::Low,
-                    _ => RiskLevel::Medium,
-                };
-                b.hosts.iter().map(|h| (h.clone(), severity)).collect()
-            })
-            .unwrap_or_default();
+    pub fn from_config(config: &PolicyConfig) -> Result<Self> {
+        let mut allow_hosts = Vec::new();
+        let mut allow_cidrs = Vec::new();
 
-        Self {
-            allow_hosts: config.allow.hosts.clone(),
+        for entry in &config.allow.hosts {
+            if entry.contains('/') {
+                if let Some(cidr) = CidrRange::parse(entry) {
+                    allow_cidrs.push(cidr);
+                } else {
+                    // If it fails to parse as CIDR, keep as glob
+                    allow_hosts.push(normalize_host_token(entry));
+                }
+            } else {
+                allow_hosts.push(normalize_host_token(entry));
+            }
+        }
+
+        let mut block_hosts = Vec::new();
+        let mut block_cidrs = Vec::new();
+
+        if let Some(b) = config.block.as_ref() {
+            let severity = config.parsed_block_severity()?.unwrap_or(RiskLevel::Medium);
+            for h in &b.hosts {
+                if h.contains('/') {
+                    if let Some(cidr) = CidrRange::parse(h) {
+                        block_cidrs.push((cidr, severity));
+                    } else {
+                        block_hosts.push((normalize_host_token(h), severity));
+                    }
+                } else {
+                    block_hosts.push((normalize_host_token(h), severity));
+                }
+            }
+        }
+
+        Ok(Self {
+            allow_hosts,
+            allow_cidrs,
             allow_ports: config.allow.ports.clone(),
             block_hosts,
-        }
+            block_cidrs,
+        })
     }
 
     /// Check if a host matches any block rule. Returns the severity if matched.
     pub fn matches_block(&self, host: &str) -> Option<RiskLevel> {
+        let normalized_host = normalize_host_token(host);
+
         for (pattern, severity) in &self.block_hosts {
-            if glob_match(pattern, host) {
+            if glob_match(pattern, &normalized_host) {
                 return Some(*severity);
+            }
+        }
+        // If host is an IP, check CIDR block rules
+        if let Ok(ip) = normalized_host.parse::<IpAddr>() {
+            for (cidr, severity) in &self.block_cidrs {
+                if cidr.contains(ip) {
+                    return Some(*severity);
+                }
             }
         }
         None
@@ -43,7 +145,22 @@ impl RuleSet {
 
     /// Check if a host matches any allow rule.
     pub fn matches_allow_host(&self, host: &str) -> bool {
-        self.allow_hosts.iter().any(|pattern| glob_match(pattern, host))
+        let normalized_host = normalize_host_token(host);
+
+        if self
+            .allow_hosts
+            .iter()
+            .any(|pattern| glob_match(pattern, &normalized_host))
+        {
+            return true;
+        }
+        // If host is an IP, check CIDR allow rules
+        if let Ok(ip) = normalized_host.parse::<IpAddr>() {
+            if self.allow_cidrs.iter().any(|cidr| cidr.contains(ip)) {
+                return true;
+            }
+        }
+        false
     }
 
     /// Check if a port is in the allow list.
@@ -62,6 +179,10 @@ fn glob_match(pattern: &str, value: &str) -> bool {
         return value.ends_with(suffix);
     }
     false
+}
+
+fn normalize_host_token(value: &str) -> String {
+    value.trim_end_matches('.').to_ascii_lowercase()
 }
 
 #[cfg(test)]
@@ -85,5 +206,125 @@ mod tests {
     fn test_glob_match_double_dot() {
         assert!(glob_match("*.ngrok.io", "abc123.ngrok.io"));
         assert!(!glob_match("*.ngrok.io", "ngrok.com"));
+    }
+
+    // --- CIDR tests ---
+
+    #[test]
+    fn test_cidr_parse_ipv4() {
+        let cidr = CidrRange::parse("10.0.0.0/8").unwrap();
+        assert_eq!(cidr.prefix_len, 8);
+        assert_eq!(cidr.network, "10.0.0.0".parse::<IpAddr>().unwrap());
+    }
+
+    #[test]
+    fn test_cidr_parse_ipv6() {
+        let cidr = CidrRange::parse("fd00::/8").unwrap();
+        assert_eq!(cidr.prefix_len, 8);
+        assert_eq!(cidr.network, "fd00::".parse::<IpAddr>().unwrap());
+    }
+
+    #[test]
+    fn test_cidr_parse_invalid() {
+        assert!(CidrRange::parse("not-an-ip/8").is_none());
+        assert!(CidrRange::parse("10.0.0.0/33").is_none());
+        assert!(CidrRange::parse("10.0.0.0").is_none());
+    }
+
+    #[test]
+    fn test_cidr_contains_ipv4() {
+        let cidr = CidrRange::parse("10.0.0.0/8").unwrap();
+        assert!(cidr.contains("10.1.2.3".parse().unwrap()));
+        assert!(cidr.contains("10.255.255.255".parse().unwrap()));
+        assert!(!cidr.contains("11.0.0.1".parse().unwrap()));
+        assert!(!cidr.contains("192.168.1.1".parse().unwrap()));
+    }
+
+    #[test]
+    fn test_cidr_contains_ipv4_16() {
+        let cidr = CidrRange::parse("192.168.0.0/16").unwrap();
+        assert!(cidr.contains("192.168.1.1".parse().unwrap()));
+        assert!(cidr.contains("192.168.255.255".parse().unwrap()));
+        assert!(!cidr.contains("192.169.0.1".parse().unwrap()));
+    }
+
+    #[test]
+    fn test_cidr_contains_ipv6() {
+        let cidr = CidrRange::parse("fd00::/8").unwrap();
+        assert!(cidr.contains("fd12::1".parse().unwrap()));
+        assert!(cidr.contains("fdff:ffff::1".parse().unwrap()));
+        assert!(!cidr.contains("fe00::1".parse().unwrap()));
+    }
+
+    #[test]
+    fn test_cidr_no_cross_family() {
+        let cidr = CidrRange::parse("10.0.0.0/8").unwrap();
+        assert!(!cidr.contains("fd00::1".parse().unwrap()));
+    }
+
+    #[test]
+    fn test_cidr_masks_host_bits_on_parse() {
+        // 10.1.2.3/8 should have network 10.0.0.0
+        let cidr = CidrRange::parse("10.1.2.3/8").unwrap();
+        assert_eq!(cidr.network, "10.0.0.0".parse::<IpAddr>().unwrap());
+        assert!(cidr.contains("10.99.99.99".parse().unwrap()));
+    }
+
+    #[test]
+    fn test_ruleset_allow_cidr() {
+        use crate::config::{AllowConfig, PolicyConfig};
+
+        let config = PolicyConfig {
+            mode: "default-deny".into(),
+            allow: AllowConfig {
+                hosts: vec!["10.0.0.0/8".into(), "*.github.com".into()],
+                ports: vec![443],
+            },
+            block: None,
+        };
+        let rules = RuleSet::from_config(&config).unwrap();
+        assert!(rules.matches_allow_host("10.1.2.3"));
+        assert!(!rules.matches_allow_host("11.0.0.1"));
+        // glob still works
+        assert!(rules.matches_allow_host("api.github.com"));
+    }
+
+    #[test]
+    fn test_ruleset_host_matching_normalizes_case_and_trailing_dot() {
+        use crate::config::{AllowConfig, PolicyConfig};
+
+        let config = PolicyConfig {
+            mode: "default-deny".into(),
+            allow: AllowConfig {
+                hosts: vec!["*.GitHub.com".into()],
+                ports: vec![443],
+            },
+            block: None,
+        };
+        let rules = RuleSet::from_config(&config).unwrap();
+        assert!(rules.matches_allow_host("API.GITHUB.COM."));
+    }
+
+    #[test]
+    fn test_ruleset_block_cidr() {
+        use crate::config::{AllowConfig, BlockConfig, PolicyConfig};
+
+        let config = PolicyConfig {
+            mode: "default-deny".into(),
+            allow: AllowConfig {
+                hosts: vec![],
+                ports: vec![],
+            },
+            block: Some(BlockConfig {
+                hosts: vec!["192.168.0.0/16".into()],
+                severity: Some("critical".into()),
+            }),
+        };
+        let rules = RuleSet::from_config(&config).unwrap();
+        assert_eq!(
+            rules.matches_block("192.168.1.100"),
+            Some(RiskLevel::Critical)
+        );
+        assert_eq!(rules.matches_block("10.0.0.1"), None);
     }
 }

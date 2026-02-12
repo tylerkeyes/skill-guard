@@ -11,7 +11,7 @@ use crate::config::Config;
 use crate::monitor::{ProcessTracker, SocketPoller};
 use crate::policy::PolicyEngine;
 use crate::state::DaemonState;
-use anyhow::Result;
+use anyhow::{bail, Result};
 use skill_guard_types::{Alert, NetworkConnection, Verdict};
 use std::path::PathBuf;
 use std::time::SystemTime;
@@ -19,20 +19,69 @@ use tokio::signal;
 use tokio::time::{interval, Duration};
 use tracing::{error, info};
 
+struct CliArgs {
+    config_path: Option<PathBuf>,
+    log_level: Option<String>,
+}
+
+fn print_help() {
+    eprintln!("Usage: skill-guard-daemon [OPTIONS]");
+    eprintln!();
+    eprintln!("Options:");
+    eprintln!("  --config <PATH>      Path to config file");
+    eprintln!("  --log-level <LEVEL>  Override log level (trace, debug, info, warn, error)");
+    eprintln!("  --help               Show help");
+}
+
+fn parse_args() -> Result<CliArgs> {
+    let mut args = std::env::args().skip(1);
+    let mut cli = CliArgs {
+        config_path: None,
+        log_level: None,
+    };
+
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--help" => {
+                print_help();
+                std::process::exit(0);
+            }
+            "--config" => {
+                let value = args
+                    .next()
+                    .ok_or_else(|| anyhow::anyhow!("--config requires a value"))?;
+                cli.config_path = Some(PathBuf::from(value));
+            }
+            "--log-level" => {
+                let value = args
+                    .next()
+                    .ok_or_else(|| anyhow::anyhow!("--log-level requires a value"))?;
+                match value.as_str() {
+                    "trace" | "debug" | "info" | "warn" | "error" => {}
+                    _ => bail!(
+                        "invalid log level '{}': expected trace, debug, info, warn, or error",
+                        value
+                    ),
+                }
+                cli.log_level = Some(value);
+            }
+            other => {
+                bail!("unknown argument '{}'. Use --help for usage.", other);
+            }
+        }
+    }
+
+    Ok(cli)
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
-    // Load config
-    let config_path = std::env::args()
-        .nth(1)
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("config/skill-guard.toml"));
+    // Parse CLI arguments
+    let args = parse_args()?;
 
-    let config = if config_path.exists() {
-        Config::load(&config_path)?
-    } else {
-        info!("No config found at {}, using defaults", config_path.display());
-        Config::default_config()
-    };
+    // Load config with layered approach
+    let config = Config::load_layered(args.config_path.as_deref(), args.log_level.as_deref())?;
+    let min_severity = config.notifications.parsed_min_severity()?;
 
     // Initialize logging (hold guard for lifetime of program)
     let _log_guard = logging::init(&config.daemon.log_file, &config.daemon.log_level)?;
@@ -45,17 +94,17 @@ async fn main() -> Result<()> {
 
     // Initialize components
     let mut tracker = ProcessTracker::new(config.processes.watch.clone());
-    let policy = PolicyEngine::from_config(&config.policy);
-    let dispatcher = AlertDispatcher::new(
-        config.notifications.enabled,
-        &config.notifications.min_severity,
-    );
+    let policy = PolicyEngine::from_config(&config.policy)?;
+    let dispatcher = AlertDispatcher::new(config.notifications.enabled, min_severity);
     let mut state = DaemonState::new(config.notifications.cooldown_seconds);
 
     let poll_duration = Duration::from_millis(config.daemon.poll_interval_ms);
     let mut poll_timer = interval(poll_duration);
 
-    info!("skill-guard daemon running (poll interval: {}ms)", config.daemon.poll_interval_ms);
+    info!(
+        "skill-guard daemon running (poll interval: {}ms)",
+        config.daemon.poll_interval_ms
+    );
 
     loop {
         tokio::select! {
@@ -109,9 +158,7 @@ fn poll_cycle(
             if socket.state == skill_guard_types::SocketState::Listen {
                 continue;
             }
-            if socket.remote_addr.ip().is_loopback()
-                && socket.local_addr.ip().is_loopback()
-            {
+            if socket.remote_addr.ip().is_loopback() && socket.local_addr.ip().is_loopback() {
                 continue;
             }
 
@@ -124,7 +171,11 @@ fn poll_cycle(
 
             let verdict = policy.evaluate(&conn);
 
-            if let Verdict::Deny { ref reason, ref risk } = verdict {
+            if let Verdict::Deny {
+                ref reason,
+                ref risk,
+            } = verdict
+            {
                 if state.should_alert(&conn) {
                     let alert = Alert {
                         connection: conn,

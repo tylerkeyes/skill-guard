@@ -7,9 +7,7 @@ use tracing_subscriber::{fmt, layer::SubscriberExt, util::SubscriberInitExt, Env
 /// Returns a guard that must be held alive for the lifetime of the program
 /// to ensure all log records are flushed.
 pub fn init(log_file: &Path, log_level: &str) -> Result<WorkerGuard> {
-    let log_dir = log_file
-        .parent()
-        .unwrap_or_else(|| Path::new("/tmp"));
+    let log_dir = log_file.parent().unwrap_or_else(|| Path::new("/tmp"));
     let log_filename = log_file
         .file_name()
         .and_then(|f| f.to_str())

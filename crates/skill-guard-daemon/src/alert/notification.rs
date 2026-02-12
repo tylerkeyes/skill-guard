@@ -1,13 +1,10 @@
 use anyhow::Result;
-use mac_notification_sys::{Notification, MainButton};
+use mac_notification_sys::{MainButton, Notification};
 use skill_guard_types::Alert;
 
 /// Send a macOS notification for an alert.
 pub fn send(alert: &Alert) -> Result<()> {
-    let title = format!(
-        "Skill-Guard [{:?}]",
-        alert.risk
-    );
+    let title = format!("Skill-Guard [{:?}]", alert.risk);
     let body = format!(
         "{} (PID {}) -> {}\n{}",
         alert.connection.process_name,

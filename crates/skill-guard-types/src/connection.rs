@@ -36,8 +36,8 @@ pub struct NetworkConnection {
 }
 
 impl NetworkConnection {
-    pub fn connection_key(&self) -> (i32, SocketAddr) {
-        (self.pid, self.socket.remote_addr)
+    pub fn connection_key(&self) -> (i32, String, SocketAddr) {
+        (self.pid, self.process_name.clone(), self.socket.remote_addr)
     }
 }
 

@@ -1,15 +1,22 @@
 pub mod risk;
 pub mod rules;
 
-use crate::config::PolicyConfig;
+use crate::config::{PolicyConfig, PolicyModeSetting};
+use anyhow::Result;
+use lru::LruCache;
 use rules::RuleSet;
 use skill_guard_types::{NetworkConnection, RiskLevel, Verdict};
+use std::ffi::CStr;
+use std::net::IpAddr;
+use std::num::NonZeroUsize;
+use std::sync::Mutex;
 use tracing::debug;
 
 /// Evaluates connections against configured policy rules.
 pub struct PolicyEngine {
     rules: RuleSet,
     mode: PolicyMode,
+    dns_cache: Mutex<LruCache<IpAddr, Option<String>>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,16 +26,19 @@ pub enum PolicyMode {
 }
 
 impl PolicyEngine {
-    pub fn from_config(config: &PolicyConfig) -> Self {
-        let mode = if config.mode == "default-allow" {
-            PolicyMode::DefaultAllow
-        } else {
-            PolicyMode::DefaultDeny
+    pub fn from_config(config: &PolicyConfig) -> Result<Self> {
+        let mode = match config.parsed_mode()? {
+            PolicyModeSetting::DefaultDeny => PolicyMode::DefaultDeny,
+            PolicyModeSetting::DefaultAllow => PolicyMode::DefaultAllow,
         };
 
-        let rules = RuleSet::from_config(config);
+        let rules = RuleSet::from_config(config)?;
 
-        Self { rules, mode }
+        Ok(Self {
+            rules,
+            mode,
+            dns_cache: Mutex::new(LruCache::new(NonZeroUsize::new(2048).expect("non-zero"))),
+        })
     }
 
     /// Evaluate a connection and return a verdict.
@@ -36,18 +46,25 @@ impl PolicyEngine {
         let remote = conn.socket.remote_addr;
         let host = remote.ip().to_string();
         let port = remote.port();
+        let candidates = self.host_candidates(remote.ip());
 
         // Check explicit block rules first
-        if let Some(severity) = self.rules.matches_block(&host) {
-            debug!(host = %host, port, "connection matches block rule");
+        if let Some((matched_host, severity)) = candidates.iter().find_map(|candidate| {
+            self.rules
+                .matches_block(candidate)
+                .map(|sev| (candidate, sev))
+        }) {
+            debug!(host = %matched_host, port, "connection matches block rule");
             return Verdict::Deny {
-                reason: format!("blocked host pattern: {host}"),
+                reason: format!("blocked host: {matched_host}"),
                 risk: severity,
             };
         }
 
         // Check allow rules
-        let host_allowed = self.rules.matches_allow_host(&host);
+        let host_allowed = candidates
+            .iter()
+            .any(|candidate| self.rules.matches_allow_host(candidate));
         let port_allowed = self.rules.matches_allow_port(port);
 
         match self.mode {
@@ -59,7 +76,7 @@ impl PolicyEngine {
                     let risk = RiskLevel::from_score(risk_score);
                     let mut reasons = Vec::new();
                     if !host_allowed {
-                        reasons.push(format!("host {host} not in allowlist"));
+                        reasons.push(format!("destination {host} not in allowlist"));
                     }
                     if !port_allowed {
                         reasons.push(format!("port {port} not in allowlist"));
@@ -73,13 +90,108 @@ impl PolicyEngine {
             PolicyMode::DefaultAllow => Verdict::Allow,
         }
     }
+
+    fn host_candidates(&self, ip: IpAddr) -> Vec<String> {
+        let mut candidates = vec![ip.to_string()];
+        if let Some(hostname) = self.resolve_hostname(ip) {
+            if !candidates.iter().any(|item| item == &hostname) {
+                candidates.push(hostname);
+            }
+        }
+        candidates
+    }
+
+    fn resolve_hostname(&self, ip: IpAddr) -> Option<String> {
+        {
+            let mut cache = self.dns_cache.lock().expect("dns cache mutex poisoned");
+            if let Some(cached) = cache.get(&ip) {
+                return cached.clone();
+            }
+        }
+
+        let resolved = reverse_lookup_hostname(ip);
+
+        let mut cache = self.dns_cache.lock().expect("dns cache mutex poisoned");
+        cache.put(ip, resolved.clone());
+        resolved
+    }
+}
+
+fn reverse_lookup_hostname(ip: IpAddr) -> Option<String> {
+    let mut host_buf = [0 as libc::c_char; libc::NI_MAXHOST as usize];
+
+    let result = match ip {
+        IpAddr::V4(addr) => {
+            let sockaddr = libc::sockaddr_in {
+                sin_len: std::mem::size_of::<libc::sockaddr_in>() as u8,
+                sin_family: libc::AF_INET as _,
+                sin_port: 0,
+                sin_addr: libc::in_addr {
+                    s_addr: u32::from_ne_bytes(addr.octets()).to_be(),
+                },
+                sin_zero: [0; 8],
+            };
+            unsafe {
+                libc::getnameinfo(
+                    (&sockaddr as *const libc::sockaddr_in).cast::<libc::sockaddr>(),
+                    std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t,
+                    host_buf.as_mut_ptr(),
+                    host_buf.len() as libc::socklen_t,
+                    std::ptr::null_mut(),
+                    0,
+                    libc::NI_NAMEREQD,
+                )
+            }
+        }
+        IpAddr::V6(addr) => {
+            let sockaddr = libc::sockaddr_in6 {
+                sin6_len: std::mem::size_of::<libc::sockaddr_in6>() as u8,
+                sin6_family: libc::AF_INET6 as _,
+                sin6_port: 0,
+                sin6_flowinfo: 0,
+                sin6_addr: libc::in6_addr {
+                    s6_addr: addr.octets(),
+                },
+                sin6_scope_id: 0,
+            };
+            unsafe {
+                libc::getnameinfo(
+                    (&sockaddr as *const libc::sockaddr_in6).cast::<libc::sockaddr>(),
+                    std::mem::size_of::<libc::sockaddr_in6>() as libc::socklen_t,
+                    host_buf.as_mut_ptr(),
+                    host_buf.len() as libc::socklen_t,
+                    std::ptr::null_mut(),
+                    0,
+                    libc::NI_NAMEREQD,
+                )
+            }
+        }
+    };
+
+    if result != 0 {
+        return None;
+    }
+
+    let raw_host = unsafe { CStr::from_ptr(host_buf.as_ptr()) }
+        .to_str()
+        .ok()?
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+
+    if raw_host.is_empty() {
+        None
+    } else {
+        Some(raw_host)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::config::{AllowConfig, BlockConfig, PolicyConfig};
-    use skill_guard_types::{NetworkConnection, RiskLevel, SocketFamily, SocketInfo, SocketState, Verdict};
+    use skill_guard_types::{
+        NetworkConnection, RiskLevel, SocketFamily, SocketInfo, SocketState, Verdict,
+    };
 
     fn make_conn(remote: &str) -> NetworkConnection {
         NetworkConnection {
@@ -111,14 +223,14 @@ mod tests {
 
     #[test]
     fn test_allowed_connection() {
-        let engine = PolicyEngine::from_config(&test_config());
+        let engine = PolicyEngine::from_config(&test_config()).unwrap();
         let conn = make_conn("127.0.0.1:443");
         assert_eq!(engine.evaluate(&conn), Verdict::Allow);
     }
 
     #[test]
     fn test_blocked_host() {
-        let engine = PolicyEngine::from_config(&test_config());
+        let engine = PolicyEngine::from_config(&test_config()).unwrap();
         let conn = make_conn("1.2.3.4:443");
         // Simulating a connection to ngrok requires the IP to match the glob,
         // but since we match on IP string, let's test a denied unknown host
@@ -131,7 +243,7 @@ mod tests {
 
     #[test]
     fn test_unknown_host_non_standard_port_denied() {
-        let engine = PolicyEngine::from_config(&test_config());
+        let engine = PolicyEngine::from_config(&test_config()).unwrap();
         let conn = make_conn("93.184.216.34:8080");
         if let Verdict::Deny { risk, .. } = engine.evaluate(&conn) {
             // Unknown host (30) + non-std port (20) + public IP (15) = 65 -> High
@@ -145,7 +257,7 @@ mod tests {
     fn test_default_allow_mode() {
         let mut config = test_config();
         config.mode = "default-allow".into();
-        let engine = PolicyEngine::from_config(&config);
+        let engine = PolicyEngine::from_config(&config).unwrap();
         let conn = make_conn("93.184.216.34:8080");
         assert_eq!(engine.evaluate(&conn), Verdict::Allow);
     }

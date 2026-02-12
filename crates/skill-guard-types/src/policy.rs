@@ -29,5 +29,8 @@ pub enum Verdict {
 pub enum PolicyRule {
     AllowHost(String),
     AllowPort(u16),
-    BlockHost { pattern: String, severity: RiskLevel },
+    BlockHost {
+        pattern: String,
+        severity: RiskLevel,
+    },
 }

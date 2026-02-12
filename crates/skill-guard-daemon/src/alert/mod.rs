@@ -11,13 +11,7 @@ pub struct AlertDispatcher {
 }
 
 impl AlertDispatcher {
-    pub fn new(notify_enabled: bool, min_severity_str: &str) -> Self {
-        let min_severity = match min_severity_str {
-            "low" => RiskLevel::Low,
-            "high" => RiskLevel::High,
-            "critical" => RiskLevel::Critical,
-            _ => RiskLevel::Medium,
-        };
+    pub fn new(notify_enabled: bool, min_severity: RiskLevel) -> Self {
         Self {
             notify_enabled,
             min_severity,

@@ -10,24 +10,28 @@ pub struct ProcessTracker {
 impl ProcessTracker {
     pub fn new(watch_names: Vec<String>) -> Self {
         Self {
-            watch_names,
+            watch_names: watch_names
+                .into_iter()
+                .map(|name| name.to_ascii_lowercase())
+                .collect(),
             system: System::new(),
         }
     }
 
     /// Refresh process list and return all matching processes.
     pub fn refresh(&mut self) -> Vec<ProcessInfo> {
-        self.system.refresh_processes(
-            sysinfo::ProcessesToUpdate::All,
-        );
+        self.system
+            .refresh_processes(sysinfo::ProcessesToUpdate::All);
 
         let mut results = Vec::new();
 
         for (pid, process) in self.system.processes() {
             let name = process.name().to_string_lossy().to_string();
-            let matches = self.watch_names.iter().any(|watch| {
-                name.contains(watch.as_str())
-            });
+            let normalized_name = name.to_ascii_lowercase();
+            let matches = self
+                .watch_names
+                .iter()
+                .any(|watch| normalized_name == watch.as_str());
 
             if matches {
                 results.push(ProcessInfo {
