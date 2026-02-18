@@ -43,7 +43,7 @@ pub fn score(
 fn is_private(ip: &std::net::IpAddr) -> bool {
     match ip {
         std::net::IpAddr::V4(v4) => v4.is_private() || v4.is_link_local(),
-        std::net::IpAddr::V6(_) => false,
+        std::net::IpAddr::V6(v6) => v6.is_unique_local() || v6.is_unicast_link_local(),
     }
 }
 
@@ -54,13 +54,20 @@ mod tests {
     use std::net::SocketAddr;
 
     fn test_conn(remote: &str) -> NetworkConnection {
+        let remote_addr = remote.parse::<SocketAddr>().unwrap();
+        let family = if remote_addr.is_ipv4() {
+            SocketFamily::IPv4
+        } else {
+            SocketFamily::IPv6
+        };
+
         NetworkConnection {
             pid: 1234,
             process_name: "test".to_string(),
             socket: SocketInfo {
-                family: SocketFamily::IPv4,
+                family,
                 local_addr: "127.0.0.1:12345".parse().unwrap(),
-                remote_addr: remote.parse::<SocketAddr>().unwrap(),
+                remote_addr,
                 state: SocketState::Established,
             },
             first_seen: std::time::SystemTime::now(),
@@ -99,6 +106,7 @@ mod tests {
     }
 
     #[test]
+<<<<<<< Updated upstream
     fn test_standard_port_80_no_port_penalty() {
         // port_allowed=false but port is 80, which is considered standard
         let conn = test_conn("127.0.0.1:80");
@@ -156,5 +164,19 @@ mod tests {
         };
         // host allowed, port allowed, not high rate; but non-loopback IPv6 adds 15
         assert_eq!(score(&conn, true, true, false), 15);
+||||||| Stash base
+=======
+    fn test_ipv6_ula_adds_no_ip_penalty() {
+        let conn = test_conn("[fd12::1]:443");
+        // unknown host (30) + private ULA IP (0) = 30
+        assert_eq!(score(&conn, false, true, false), 30);
+    }
+
+    #[test]
+    fn test_public_ipv6_adds_15() {
+        let conn = test_conn("[2606:2800:220:1:248:1893:25c8:1946]:443");
+        // unknown host (30) + public IP (15) = 45
+        assert_eq!(score(&conn, false, true, false), 45);
+>>>>>>> Stashed changes
     }
 }

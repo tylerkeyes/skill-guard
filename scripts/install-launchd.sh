@@ -2,12 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-BIN_SRC="${ROOT_DIR}/target/release/skill-guard-daemon"
-BIN_DST="/usr/local/bin/skill-guard-daemon"
 CONF_DIR="/etc/skill-guard"
-CONF_DST="${CONF_DIR}/skill-guard.toml"
-PLIST_SRC="${ROOT_DIR}/config/com.skill-guard.daemon.plist"
-PLIST_DST="/Library/LaunchDaemons/com.skill-guard.daemon.plist"
 LOG_DIR="/usr/local/var/log/skill-guard"
 
 if [[ "${EUID}" -ne 0 ]]; then
@@ -16,26 +11,54 @@ if [[ "${EUID}" -ne 0 ]]; then
   exit 1
 fi
 
-if [[ ! -x "${BIN_SRC}" ]]; then
-  echo "Missing release binary at ${BIN_SRC}"
-  echo "Build first: cargo build --release"
-  exit 1
-fi
+install_daemon() {
+  local name="$1"
+  local bin_src="$2"
+  local bin_dst="$3"
+  local conf_src="$4"
+  local conf_dst="$5"
+  local plist_src="$6"
+  local plist_dst="$7"
 
-install -d /usr/local/bin
-install -d "${CONF_DIR}"
-install -d "${LOG_DIR}"
+  if [[ ! -x "${bin_src}" ]]; then
+    echo "Skipping ${name}: missing release binary at ${bin_src}"
+    echo "Build first: cargo build --release"
+    return 0
+  fi
 
-install -m 0755 "${BIN_SRC}" "${BIN_DST}"
-if [[ ! -f "${CONF_DST}" ]]; then
-  install -m 0644 "${ROOT_DIR}/config/skill-guard.toml" "${CONF_DST}"
-fi
-install -m 0644 "${PLIST_SRC}" "${PLIST_DST}"
+  install -d /usr/local/bin
+  install -d "${CONF_DIR}"
+  install -d "${LOG_DIR}"
 
-launchctl unload "${PLIST_DST}" >/dev/null 2>&1 || true
-launchctl load -w "${PLIST_DST}"
+  install -m 0755 "${bin_src}" "${bin_dst}"
+  if [[ ! -f "${conf_dst}" ]]; then
+    install -m 0644 "${conf_src}" "${conf_dst}"
+  fi
+  install -m 0644 "${plist_src}" "${plist_dst}"
 
-echo "Installed skill-guard daemon."
-echo "Binary: ${BIN_DST}"
-echo "Config: ${CONF_DST}"
-echo "Launchd: ${PLIST_DST}"
+  launchctl unload "${plist_dst}" >/dev/null 2>&1 || true
+  launchctl load -w "${plist_dst}"
+
+  echo "Installed ${name}."
+  echo "Binary: ${bin_dst}"
+  echo "Config: ${conf_dst}"
+  echo "Launchd: ${plist_dst}"
+}
+
+install_daemon \
+  "skill-guard daemon" \
+  "${ROOT_DIR}/target/release/skill-guard-daemon" \
+  "/usr/local/bin/skill-guard-daemon" \
+  "${ROOT_DIR}/config/skill-guard.toml" \
+  "${CONF_DIR}/skill-guard.toml" \
+  "${ROOT_DIR}/config/com.skill-guard.daemon.plist" \
+  "/Library/LaunchDaemons/com.skill-guard.daemon.plist"
+
+install_daemon \
+  "skill-guard file daemon" \
+  "${ROOT_DIR}/target/release/skill-guard-file-daemon" \
+  "/usr/local/bin/skill-guard-file-daemon" \
+  "${ROOT_DIR}/config/skill-guard-file-daemon.toml" \
+  "${CONF_DIR}/skill-guard-file-daemon.toml" \
+  "${ROOT_DIR}/config/com.skill-guard.file-daemon.plist" \
+  "/Library/LaunchDaemons/com.skill-guard.file-daemon.plist"

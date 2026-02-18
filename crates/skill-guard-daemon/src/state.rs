@@ -35,10 +35,10 @@ impl DaemonState {
     /// Returns true if this connection should trigger an alert (not in cooldown).
     pub fn should_alert(&mut self, conn: &NetworkConnection) -> bool {
         let key = conn.connection_key();
-        if let Some(last) = self.alert_cache.get(&key) {
-            if last.elapsed() < self.cooldown {
-                return false;
-            }
+        if let Some(last) = self.alert_cache.get(&key)
+            && last.elapsed() < self.cooldown
+        {
+            return false;
         }
         self.alert_cache.put(key, Instant::now());
         true

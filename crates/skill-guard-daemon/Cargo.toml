@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+skill-guard-common = { path = "../skill-guard-common" }
 skill-guard-types = { path = "../skill-guard-types" }
 tokio = { version = "1", features = ["full"] }
 sysinfo = "0.31"
@@ -22,3 +23,6 @@ mac-notification-sys = "0.6"
 
 [features]
 endpoint-security = []
+
+[dev-dependencies]
+tempfile = "3"

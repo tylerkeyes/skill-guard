@@ -18,16 +18,25 @@ impl AlertDispatcher {
         }
     }
 
+    fn should_notify(&self, alert: &Alert) -> bool {
+        self.notify_enabled && alert.risk >= self.min_severity
+    }
+
+    #[cfg(test)]
+    pub fn meets_notification_threshold(&self, alert: &Alert) -> bool {
+        self.should_notify(alert)
+    }
+
     /// Dispatch an alert to all configured outputs.
     pub fn dispatch(&self, alert: &Alert) {
         // Always log the alert
         log_alert::emit(alert);
 
         // Send macOS notification if enabled and severity meets threshold
-        if self.notify_enabled && alert.risk >= self.min_severity {
-            if let Err(e) = notification::send(alert) {
-                debug!(error = %e, "failed to send macOS notification");
-            }
+        if self.should_notify(alert)
+            && let Err(e) = notification::send(alert)
+        {
+            debug!(error = %e, "failed to send macOS notification");
         }
     }
 
@@ -93,5 +102,56 @@ mod tests {
         // dispatch always logs; notification silently fails outside macOS
         let d = AlertDispatcher::new(false, RiskLevel::Low);
         d.dispatch(&make_alert(RiskLevel::High)); // should not panic
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use skill_guard_types::{NetworkConnection, SocketFamily, SocketInfo, SocketState, Verdict};
+    use std::net::SocketAddr;
+
+    fn make_alert(risk: RiskLevel) -> Alert {
+        Alert {
+            connection: NetworkConnection {
+                pid: 1234,
+                process_name: "curl".into(),
+                socket: SocketInfo {
+                    family: SocketFamily::IPv4,
+                    local_addr: "127.0.0.1:51000".parse::<SocketAddr>().unwrap(),
+                    remote_addr: "93.184.216.34:443".parse::<SocketAddr>().unwrap(),
+                    state: SocketState::Established,
+                },
+                first_seen: std::time::SystemTime::now(),
+            },
+            verdict: Verdict::Deny {
+                reason: "blocked".into(),
+                risk,
+            },
+            risk,
+            message: "test alert".into(),
+        }
+    }
+
+    #[test]
+    fn test_meets_notification_threshold_respects_severity() {
+        let dispatcher = AlertDispatcher::new(true, RiskLevel::Medium);
+        assert!(!dispatcher.meets_notification_threshold(&make_alert(RiskLevel::Low)));
+        assert!(dispatcher.meets_notification_threshold(&make_alert(RiskLevel::Medium)));
+        assert!(dispatcher.meets_notification_threshold(&make_alert(RiskLevel::High)));
+    }
+
+    #[test]
+    fn test_meets_notification_threshold_respects_notify_enabled_flag() {
+        let dispatcher = AlertDispatcher::new(false, RiskLevel::Low);
+        assert!(!dispatcher.meets_notification_threshold(&make_alert(RiskLevel::Critical)));
+    }
+
+    #[test]
+    fn test_dispatch_does_not_panic_when_notification_path_attempted() {
+        let dispatcher = AlertDispatcher::new(true, RiskLevel::Low);
+        let alert = make_alert(RiskLevel::High);
+        let result = std::panic::catch_unwind(|| dispatcher.dispatch(&alert));
+        assert!(result.is_ok());
     }
 }

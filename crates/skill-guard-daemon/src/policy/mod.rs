@@ -8,7 +8,7 @@ use rules::RuleSet;
 use skill_guard_types::{NetworkConnection, RiskLevel, Verdict};
 #[cfg(target_os = "macos")]
 use std::ffi::CStr;
-use std::net::IpAddr;
+use std::net::{IpAddr, ToSocketAddrs};
 use std::num::NonZeroUsize;
 use std::sync::Mutex;
 use tracing::debug;
@@ -118,12 +118,27 @@ impl PolicyEngine {
             }
         }
 
-        let resolved = reverse_lookup_hostname(ip);
+        // Only trust reverse DNS names that resolve back to the same IP.
+        let resolved = reverse_lookup_hostname(ip).and_then(|hostname| {
+            if forward_lookup_contains_ip(&hostname, ip) {
+                Some(hostname)
+            } else {
+                debug!(ip = %ip, host = %hostname, "discarding unconfirmed reverse-dns hostname");
+                None
+            }
+        });
 
         let mut cache = self.dns_cache.lock().expect("dns cache mutex poisoned");
         cache.put(ip, resolved.clone());
         resolved
     }
+}
+
+fn forward_lookup_contains_ip(hostname: &str, expected_ip: IpAddr) -> bool {
+    (hostname, 0)
+        .to_socket_addrs()
+        .map(|mut addrs| addrs.any(|addr| addr.ip() == expected_ip))
+        .unwrap_or(false)
 }
 
 fn reverse_lookup_hostname(ip: IpAddr) -> Option<String> {
@@ -213,6 +228,7 @@ mod tests {
     use skill_guard_types::{
         NetworkConnection, RiskLevel, SocketFamily, SocketInfo, SocketState, Verdict,
     };
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
     fn make_conn(remote: &str) -> NetworkConnection {
         NetworkConnection {
@@ -344,5 +360,18 @@ mod tests {
         } else {
             panic!("expected deny");
         }
+    }
+
+    #[test]
+    fn test_forward_lookup_confirmation_matches_localhost() {
+        let v4 = forward_lookup_contains_ip("localhost", IpAddr::V4(Ipv4Addr::LOCALHOST));
+        let v6 = forward_lookup_contains_ip("localhost", IpAddr::V6(Ipv6Addr::LOCALHOST));
+        assert!(v4 || v6);
+    }
+
+    #[test]
+    fn test_forward_lookup_confirmation_rejects_non_matching_ip() {
+        let non_matching_ip = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 10));
+        assert!(!forward_lookup_contains_ip("localhost", non_matching_ip));
     }
 }

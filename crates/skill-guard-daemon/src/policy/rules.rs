@@ -372,4 +372,23 @@ mod tests {
         );
         assert_eq!(rules.matches_block("10.0.0.1"), None);
     }
+
+    #[test]
+    fn test_matches_block_returns_none_for_non_blocked_host() {
+        use crate::config::{AllowConfig, BlockConfig, PolicyConfig};
+
+        let config = PolicyConfig {
+            mode: "default-deny".into(),
+            allow: AllowConfig {
+                hosts: vec![],
+                ports: vec![],
+            },
+            block: Some(BlockConfig {
+                hosts: vec!["*.ngrok.io".into()],
+                severity: Some("high".into()),
+            }),
+        };
+        let rules = RuleSet::from_config(&config).unwrap();
+        assert_eq!(rules.matches_block("example.com"), None);
+    }
 }

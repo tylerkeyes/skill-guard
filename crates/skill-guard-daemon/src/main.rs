@@ -11,14 +11,14 @@ use crate::config::Config;
 use crate::monitor::{ProcessTracker, SocketPoller};
 use crate::policy::PolicyEngine;
 use crate::state::DaemonState;
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 use skill_guard_types::{Alert, NetworkConnection, Verdict};
 use std::path::PathBuf;
 use std::time::SystemTime;
 use tokio::signal;
 #[cfg(unix)]
-use tokio::signal::unix::{signal as unix_signal, SignalKind};
-use tokio::time::{interval, Duration};
+use tokio::signal::unix::{SignalKind, signal as unix_signal};
+use tokio::time::{Duration, interval};
 use tracing::{error, info};
 
 struct CliArgs {
@@ -214,16 +214,15 @@ fn poll_cycle(
                 ref reason,
                 ref risk,
             } = verdict
+                && state.should_alert(&conn)
             {
-                if state.should_alert(&conn) {
-                    let alert = Alert {
-                        connection: conn,
-                        verdict: verdict.clone(),
-                        risk: *risk,
-                        message: reason.clone(),
-                    };
-                    dispatcher.dispatch(&alert);
-                }
+                let alert = Alert {
+                    connection: conn,
+                    verdict: verdict.clone(),
+                    risk: *risk,
+                    message: reason.clone(),
+                };
+                dispatcher.dispatch(&alert);
             }
         }
     }

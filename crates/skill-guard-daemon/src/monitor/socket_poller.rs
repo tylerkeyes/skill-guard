@@ -1,5 +1,21 @@
 use anyhow::Result;
+<<<<<<< Updated upstream
 use skill_guard_types::SocketInfo;
+||||||| Stash base
+use libproc::file_info::{pidfdinfo, ListFDs, ProcFDType};
+use libproc::net_info::{SocketFDInfo, SocketInfoKind, TcpSIState};
+use libproc::proc_pid::listpidinfo;
+use libproc::proc_pid::pidinfo;
+use libproc::task_info::TaskAllInfo;
+use skill_guard_types::{SocketFamily, SocketInfo, SocketState};
+=======
+use libproc::file_info::{ListFDs, ProcFDType, pidfdinfo};
+use libproc::net_info::{SocketFDInfo, SocketInfoKind, TcpSIState};
+use libproc::proc_pid::listpidinfo;
+use libproc::proc_pid::pidinfo;
+use libproc::task_info::TaskAllInfo;
+use skill_guard_types::{SocketFamily, SocketInfo, SocketState};
+>>>>>>> Stashed changes
 use std::collections::HashSet;
 
 /// Enumerates open sockets for a given PID using libproc.
