@@ -6,8 +6,9 @@ use anyhow::Result;
 use lru::LruCache;
 use rules::RuleSet;
 use skill_guard_types::{NetworkConnection, RiskLevel, Verdict};
+#[cfg(target_os = "macos")]
 use std::ffi::CStr;
-use std::net::IpAddr;
+use std::net::{IpAddr, ToSocketAddrs};
 use std::num::NonZeroUsize;
 use std::sync::Mutex;
 use tracing::debug;
@@ -117,7 +118,15 @@ impl PolicyEngine {
             }
         }
 
-        let resolved = reverse_lookup_hostname(ip);
+        // Only trust reverse DNS names that resolve back to the same IP.
+        let resolved = reverse_lookup_hostname(ip).and_then(|hostname| {
+            if forward_lookup_contains_ip(&hostname, ip) {
+                Some(hostname)
+            } else {
+                debug!(ip = %ip, host = %hostname, "discarding unconfirmed reverse-dns hostname");
+                None
+            }
+        });
 
         let mut cache = self.dns_cache.lock().expect("dns cache mutex poisoned");
         cache.put(ip, resolved.clone());
@@ -125,7 +134,26 @@ impl PolicyEngine {
     }
 }
 
+fn forward_lookup_contains_ip(hostname: &str, expected_ip: IpAddr) -> bool {
+    (hostname, 0)
+        .to_socket_addrs()
+        .map(|mut addrs| addrs.any(|addr| addr.ip() == expected_ip))
+        .unwrap_or(false)
+}
+
 fn reverse_lookup_hostname(ip: IpAddr) -> Option<String> {
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = ip;
+        return None;
+    }
+
+    #[cfg(target_os = "macos")]
+    reverse_lookup_hostname_macos(ip)
+}
+
+#[cfg(target_os = "macos")]
+fn reverse_lookup_hostname_macos(ip: IpAddr) -> Option<String> {
     let mut host_buf = [0 as libc::c_char; libc::NI_MAXHOST as usize];
 
     let result = match ip {
@@ -200,6 +228,7 @@ mod tests {
     use skill_guard_types::{
         NetworkConnection, RiskLevel, SocketFamily, SocketInfo, SocketState, Verdict,
     };
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
     fn make_conn(remote: &str) -> NetworkConnection {
         NetworkConnection {
@@ -271,6 +300,57 @@ mod tests {
     }
 
     #[test]
+    fn test_host_allowed_but_port_not_in_list_is_denied() {
+        // 127.0.0.1 is in allow_hosts, but port 9090 is not in allow_ports
+        let engine = PolicyEngine::from_config(&test_config()).unwrap();
+        let conn = make_conn("127.0.0.1:9090");
+        match engine.evaluate(&conn) {
+            Verdict::Deny { reason, .. } => {
+                assert!(reason.contains("9090"), "reason should mention the port");
+            }
+            Verdict::Allow => panic!("expected deny when port is not allowed"),
+        }
+    }
+
+    #[test]
+    fn test_port_allowed_but_host_not_in_list_is_denied() {
+        // port 443 is allowed, but 1.2.3.4 is not in allow_hosts
+        let engine = PolicyEngine::from_config(&test_config()).unwrap();
+        let conn = make_conn("1.2.3.4:443");
+        match engine.evaluate(&conn) {
+            Verdict::Deny { reason, .. } => {
+                assert!(
+                    reason.contains("1.2.3.4"),
+                    "reason should mention the destination"
+                );
+            }
+            Verdict::Allow => panic!("expected deny when host is not allowed"),
+        }
+    }
+
+    #[test]
+    fn test_default_allow_still_denies_explicit_block_rules() {
+        // Even in default-allow mode, explicit block rules should produce a Deny verdict
+        let config = PolicyConfig {
+            mode: "default-allow".into(),
+            allow: AllowConfig {
+                hosts: vec![],
+                ports: vec![],
+            },
+            block: Some(BlockConfig {
+                hosts: vec!["93.184.216.34".into()],
+                severity: Some("critical".into()),
+            }),
+        };
+        let engine = PolicyEngine::from_config(&config).unwrap();
+        let conn = make_conn("93.184.216.34:443");
+        match engine.evaluate(&conn) {
+            Verdict::Deny { .. } => {}
+            Verdict::Allow => panic!("expected deny: block rules must fire even in default-allow"),
+        }
+    }
+
+    #[test]
     fn test_high_rate_context_increases_risk_and_reason() {
         let engine = PolicyEngine::from_config(&test_config()).unwrap();
         let conn = make_conn("93.184.216.34:443");
@@ -280,5 +360,18 @@ mod tests {
         } else {
             panic!("expected deny");
         }
+    }
+
+    #[test]
+    fn test_forward_lookup_confirmation_matches_localhost() {
+        let v4 = forward_lookup_contains_ip("localhost", IpAddr::V4(Ipv4Addr::LOCALHOST));
+        let v6 = forward_lookup_contains_ip("localhost", IpAddr::V6(Ipv6Addr::LOCALHOST));
+        assert!(v4 || v6);
+    }
+
+    #[test]
+    fn test_forward_lookup_confirmation_rejects_non_matching_ip() {
+        let non_matching_ip = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 10));
+        assert!(!forward_lookup_contains_ip("localhost", non_matching_ip));
     }
 }

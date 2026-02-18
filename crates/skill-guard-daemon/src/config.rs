@@ -59,6 +59,54 @@ pub enum PolicyModeSetting {
     DefaultAllow,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+struct ConfigOverlay {
+    daemon: Option<DaemonConfigOverlay>,
+    processes: Option<ProcessConfigOverlay>,
+    policy: Option<PolicyConfigOverlay>,
+    notifications: Option<NotificationConfigOverlay>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct DaemonConfigOverlay {
+    poll_interval_ms: Option<u64>,
+    log_file: Option<PathBuf>,
+    log_level: Option<String>,
+    log_rotation_max_bytes: Option<u64>,
+    log_rotation_keep_files: Option<usize>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct ProcessConfigOverlay {
+    watch: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct PolicyConfigOverlay {
+    mode: Option<String>,
+    allow: Option<AllowConfigOverlay>,
+    block: Option<BlockConfigOverlay>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct AllowConfigOverlay {
+    hosts: Option<Vec<String>>,
+    ports: Option<Vec<u16>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct BlockConfigOverlay {
+    hosts: Option<Vec<String>>,
+    severity: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct NotificationConfigOverlay {
+    enabled: Option<bool>,
+    min_severity: Option<String>,
+    cooldown_seconds: Option<u64>,
+}
+
 fn user_config_path() -> Option<PathBuf> {
     std::env::var("HOME")
         .ok()
@@ -74,14 +122,6 @@ fn default_log_rotation_keep_files() -> usize {
 }
 
 impl Config {
-    pub fn load(path: &Path) -> Result<Self> {
-        let content = std::fs::read_to_string(path)
-            .with_context(|| format!("reading config: {}", path.display()))?;
-        let config: Self = toml::from_str(&content).with_context(|| "parsing config TOML")?;
-        config.validate()?;
-        Ok(config)
-    }
-
     pub fn validate(&self) -> Result<()> {
         self.policy.parsed_mode()?;
         self.policy.parsed_block_severity()?;
@@ -134,14 +174,6 @@ impl Config {
         }
     }
 
-    /// Merge another config into self, overwriting all fields with values from `other`.
-    pub fn merge(&mut self, other: Config) {
-        self.daemon = other.daemon;
-        self.processes = other.processes;
-        self.policy = other.policy;
-        self.notifications = other.notifications;
-    }
-
     /// Load config using a layered approach:
     /// 1. Start with defaults
     /// 2. Merge system config from /etc/skill-guard/skill-guard.toml (if exists)
@@ -167,28 +199,28 @@ impl Config {
         let mut config = Config::default_config();
 
         // Layer 2: system config
-        if let Some(path) = system_path {
-            if path.exists() {
-                let system_config = Config::load(path)
-                    .with_context(|| format!("loading system config from {}", path.display()))?;
-                config.merge(system_config);
-            }
+        if let Some(path) = system_path
+            && path.exists()
+        {
+            let overlay = ConfigOverlay::load(path)
+                .with_context(|| format!("loading system config from {}", path.display()))?;
+            config.apply_overlay(overlay);
         }
 
         // Layer 3: user config
-        if let Some(path) = user_path {
-            if path.exists() {
-                let user_config = Config::load(path)
-                    .with_context(|| format!("loading user config from {}", path.display()))?;
-                config.merge(user_config);
-            }
+        if let Some(path) = user_path
+            && path.exists()
+        {
+            let overlay = ConfigOverlay::load(path)
+                .with_context(|| format!("loading user config from {}", path.display()))?;
+            config.apply_overlay(overlay);
         }
 
         // Layer 4: CLI-specified config file
         if let Some(path) = cli_path {
-            let cli_config = Config::load(path)
+            let overlay = ConfigOverlay::load(path)
                 .with_context(|| format!("loading CLI config from {}", path.display()))?;
-            config.merge(cli_config);
+            config.apply_overlay(overlay);
         }
 
         // Layer 5: CLI log_level override
@@ -198,6 +230,116 @@ impl Config {
 
         config.validate()?;
         Ok(config)
+    }
+
+    fn apply_overlay(&mut self, overlay: ConfigOverlay) {
+        if let Some(daemon) = overlay.daemon {
+            daemon.apply_to(&mut self.daemon);
+        }
+        if let Some(processes) = overlay.processes {
+            processes.apply_to(&mut self.processes);
+        }
+        if let Some(policy) = overlay.policy {
+            policy.apply_to(&mut self.policy);
+        }
+        if let Some(notifications) = overlay.notifications {
+            notifications.apply_to(&mut self.notifications);
+        }
+    }
+}
+
+impl ConfigOverlay {
+    fn load(path: &Path) -> Result<Self> {
+        let content = std::fs::read_to_string(path)
+            .with_context(|| format!("reading config: {}", path.display()))?;
+        toml::from_str(&content).with_context(|| "parsing config TOML")
+    }
+}
+
+impl DaemonConfigOverlay {
+    fn apply_to(self, target: &mut DaemonConfig) {
+        if let Some(value) = self.poll_interval_ms {
+            target.poll_interval_ms = value;
+        }
+        if let Some(value) = self.log_file {
+            target.log_file = value;
+        }
+        if let Some(value) = self.log_level {
+            target.log_level = value;
+        }
+        if let Some(value) = self.log_rotation_max_bytes {
+            target.log_rotation_max_bytes = value;
+        }
+        if let Some(value) = self.log_rotation_keep_files {
+            target.log_rotation_keep_files = value;
+        }
+    }
+}
+
+impl ProcessConfigOverlay {
+    fn apply_to(self, target: &mut ProcessConfig) {
+        if let Some(value) = self.watch {
+            target.watch = value;
+        }
+    }
+}
+
+impl PolicyConfigOverlay {
+    fn apply_to(self, target: &mut PolicyConfig) {
+        if let Some(value) = self.mode {
+            target.mode = value;
+        }
+        if let Some(allow) = self.allow {
+            allow.apply_to(&mut target.allow);
+        }
+        if let Some(block) = self.block {
+            if let Some(existing) = target.block.as_mut() {
+                block.apply_to(existing);
+            } else {
+                let mut new_block = BlockConfig {
+                    hosts: Vec::new(),
+                    severity: None,
+                };
+                block.apply_to(&mut new_block);
+                target.block = Some(new_block);
+            }
+        }
+    }
+}
+
+impl AllowConfigOverlay {
+    fn apply_to(self, target: &mut AllowConfig) {
+        if let Some(value) = self.hosts {
+            target.hosts = value;
+        }
+        if let Some(value) = self.ports {
+            target.ports = value;
+        }
+    }
+}
+
+impl BlockConfigOverlay {
+    fn apply_to(self, target: &mut BlockConfig) {
+        if let Some(value) = self.hosts {
+            target.hosts = value;
+        }
+        if let Some(value) = self.severity {
+            target.severity = Some(value);
+        }
+    }
+}
+
+impl NotificationConfigOverlay {
+    fn apply_to(self, target: &mut NotificationConfig) {
+        if let Some(value) = self.enabled {
+            target.enabled = value;
+        }
+        if let Some(value) = self.min_severity {
+            target.min_severity = value;
+        }
+        if let Some(value) = self.cooldown_seconds {
+            target.cooldown_seconds = value;
+        }
     }
 }
 
@@ -244,16 +386,29 @@ fn parse_risk_level(value: &str, field: &str) -> Result<RiskLevel> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tempfile::TempDir;
 
     #[test]
-    fn test_config_merge_overrides() {
+    fn test_apply_overlay_overrides_only_provided_fields() {
         let mut base = Config::default_config();
-        let mut overlay = Config::default_config();
-        overlay.daemon.poll_interval_ms = 1000;
-        overlay.processes.watch = vec!["custom".into()];
-        base.merge(overlay);
+        let overlay = ConfigOverlay {
+            daemon: Some(DaemonConfigOverlay {
+                poll_interval_ms: Some(1000),
+                log_file: None,
+                log_level: None,
+                log_rotation_max_bytes: None,
+                log_rotation_keep_files: None,
+            }),
+            processes: None,
+            policy: None,
+            notifications: None,
+        };
+        let original_watch = base.processes.watch.clone();
+
+        base.apply_overlay(overlay);
+
         assert_eq!(base.daemon.poll_interval_ms, 1000);
-        assert_eq!(base.processes.watch, vec!["custom".to_string()]);
+        assert_eq!(base.processes.watch, original_watch);
     }
 
     #[test]
@@ -319,19 +474,113 @@ cooldown_seconds = 60
     }
 
     #[test]
-    fn test_layered_precedence_system_user_cli_and_log_level_override() {
-        let base = std::env::temp_dir().join(format!(
-            "skill-guard-config-test-{}",
+    fn test_load_valid_toml_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "skill-guard-load-valid-{}",
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
         ));
-        std::fs::create_dir_all(&base).unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        write_test_config(&path, 250, "debug", "node", "*.github.com");
 
-        let system_path = base.join("system.toml");
-        let user_path = base.join("user.toml");
-        let cli_path = base.join("cli.toml");
+        let config = Config::load(&path).unwrap();
+        assert_eq!(config.daemon.poll_interval_ms, 250);
+        assert_eq!(config.daemon.log_level, "debug");
+        assert_eq!(config.processes.watch, vec!["node".to_string()]);
+        assert_eq!(
+            config.policy.allow.hosts,
+            vec!["*.github.com".to_string()]
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn test_load_missing_file_returns_error() {
+        let result = Config::load(Path::new("/nonexistent/path/config.toml"));
+        assert!(result.is_err());
+        let msg = format!("{:#}", result.unwrap_err());
+        assert!(
+            msg.contains("reading config"),
+            "error message should mention the read failure: {msg}"
+        );
+    }
+
+    #[test]
+    fn test_load_invalid_toml_returns_error() {
+        let dir = std::env::temp_dir().join(format!(
+            "skill-guard-load-invalid-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("bad.toml");
+        std::fs::write(&path, b"this is not valid toml = [[[").unwrap();
+
+        let result = Config::load(&path);
+        assert!(result.is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn test_parsed_block_severity_defaults_to_medium_when_omitted() {
+        let mut config = Config::default_config();
+        // Remove the severity field from the block config
+        if let Some(block) = config.policy.block.as_mut() {
+            block.severity = None;
+        }
+        let severity = config.policy.parsed_block_severity().unwrap();
+        assert_eq!(severity, Some(skill_guard_types::RiskLevel::Medium));
+    }
+
+    #[test]
+    fn test_parsed_block_severity_all_levels() {
+        for (input, expected) in &[
+            ("low", skill_guard_types::RiskLevel::Low),
+            ("medium", skill_guard_types::RiskLevel::Medium),
+            ("high", skill_guard_types::RiskLevel::High),
+            ("critical", skill_guard_types::RiskLevel::Critical),
+        ] {
+            let mut config = Config::default_config();
+            if let Some(block) = config.policy.block.as_mut() {
+                block.severity = Some((*input).to_string());
+            }
+            assert_eq!(
+                config.policy.parsed_block_severity().unwrap().unwrap(),
+                *expected,
+                "failed for input '{input}'"
+            );
+        }
+    }
+
+    #[test]
+    fn test_layered_config_uses_defaults_when_no_files_present() {
+        // All optional paths point to nonexistent files; result should equal defaults
+        let config = Config::load_layered_with_paths(
+            Some(Path::new("/nonexistent/system.toml")),
+            Some(Path::new("/nonexistent/user.toml")),
+            None,
+            None,
+        )
+        .unwrap();
+        let defaults = Config::default_config();
+        assert_eq!(
+            config.daemon.poll_interval_ms,
+            defaults.daemon.poll_interval_ms
+        );
+        assert_eq!(config.processes.watch, defaults.processes.watch);
+    }
+
+    #[test]
+    fn test_layered_precedence_system_user_cli_and_log_level_override() {
+        let temp_dir = TempDir::new().unwrap();
+        let system_path = temp_dir.path().join("system.toml");
+        let user_path = temp_dir.path().join("user.toml");
+        let cli_path = temp_dir.path().join("cli.toml");
 
         write_test_config(&system_path, 700, "warn", "system-proc", "127.0.0.1");
         write_test_config(&user_path, 900, "info", "user-proc", "192.168.0.0/16");
@@ -349,7 +598,33 @@ cooldown_seconds = 60
         assert_eq!(config.processes.watch, vec!["cli-proc".to_string()]);
         assert_eq!(config.policy.allow.hosts, vec!["*.github.com".to_string()]);
         assert_eq!(config.daemon.log_level, "error");
+    }
 
-        std::fs::remove_dir_all(base).unwrap();
+    #[test]
+    fn test_load_supports_partial_config_file() {
+        let temp_dir = TempDir::new().unwrap();
+        let config_path = temp_dir.path().join("partial.toml");
+        std::fs::write(
+            &config_path,
+            r#"[daemon]
+log_level = "debug"
+
+[notifications]
+min_severity = "high"
+"#,
+        )
+        .unwrap();
+
+        let loaded = Config::load_layered_with_paths(None, None, Some(&config_path), None).unwrap();
+        let defaults = Config::default_config();
+
+        assert_eq!(loaded.daemon.log_level, "debug");
+        assert_eq!(
+            loaded.daemon.poll_interval_ms,
+            defaults.daemon.poll_interval_ms
+        );
+        assert_eq!(loaded.notifications.min_severity, "high");
+        assert_eq!(loaded.processes.watch, defaults.processes.watch);
+        assert_eq!(loaded.policy.mode, defaults.policy.mode);
     }
 }

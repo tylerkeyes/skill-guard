@@ -1,13 +1,22 @@
 use anyhow::Result;
+<<<<<<< Updated upstream
+use skill_guard_types::SocketInfo;
+||||||| Stash base
 use libproc::file_info::{pidfdinfo, ListFDs, ProcFDType};
 use libproc::net_info::{SocketFDInfo, SocketInfoKind, TcpSIState};
 use libproc::proc_pid::listpidinfo;
 use libproc::proc_pid::pidinfo;
 use libproc::task_info::TaskAllInfo;
 use skill_guard_types::{SocketFamily, SocketInfo, SocketState};
+=======
+use libproc::file_info::{ListFDs, ProcFDType, pidfdinfo};
+use libproc::net_info::{SocketFDInfo, SocketInfoKind, TcpSIState};
+use libproc::proc_pid::listpidinfo;
+use libproc::proc_pid::pidinfo;
+use libproc::task_info::TaskAllInfo;
+use skill_guard_types::{SocketFamily, SocketInfo, SocketState};
+>>>>>>> Stashed changes
 use std::collections::HashSet;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use tracing::{debug, trace};
 
 /// Enumerates open sockets for a given PID using libproc.
 pub struct SocketPoller;
@@ -15,6 +24,25 @@ pub struct SocketPoller;
 impl SocketPoller {
     /// Get all TCP socket info for a given PID.
     pub fn poll_pid(pid: i32) -> Result<HashSet<SocketInfo>> {
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = pid;
+            return Err(anyhow::anyhow!(
+                "socket polling via libproc is only supported on macOS"
+            ));
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+        use libproc::file_info::{pidfdinfo, ListFDs, ProcFDType};
+        use libproc::net_info::{SocketFDInfo, SocketInfoKind, TcpSIState};
+        use libproc::proc_pid::listpidinfo;
+        use libproc::proc_pid::pidinfo;
+        use libproc::task_info::TaskAllInfo;
+        use skill_guard_types::{SocketFamily, SocketState};
+        use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+        use tracing::{debug, trace};
+
         let mut sockets = HashSet::new();
 
         let task_info = pidinfo::<TaskAllInfo>(pid, 0)
@@ -105,5 +133,6 @@ impl SocketPoller {
 
         debug!(pid, count = sockets.len(), "polled sockets");
         Ok(sockets)
+        } // end #[cfg(target_os = "macos")]
     }
 }

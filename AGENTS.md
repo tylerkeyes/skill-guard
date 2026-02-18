@@ -20,7 +20,7 @@ Operational files live outside crates:
 - `sudo ./scripts/install-launchd.sh`: install binary/config/plist for launchd.
 
 ## Coding Style & Naming Conventions
-Use Rust 2021 idioms and keep code `rustfmt`-clean. Follow standard Rust naming:
+Use Rust 2024 idioms and keep code `rustfmt`-clean. Follow standard Rust naming:
 - `snake_case` for functions/modules/files.
 - `CamelCase` for structs/enums/traits.
 - `SCREAMING_SNAKE_CASE` for constants.
@@ -45,6 +45,9 @@ PRs should include:
 - linked issue (if applicable),
 - validation steps run (commands + outcomes),
 - notes on config, privilege, or launchd changes.
+
+## Documentation Updates
+When a change affects behavior, configuration, deployment, or developer workflows, update relevant docs in the same change set (README, config templates, `docs/*`).
 
 ## Security & Configuration Notes
 The daemon may require root privileges for socket inspection. Keep local overrides in `~/.config/skill-guard/skill-guard.toml`; do not commit machine-specific secrets or paths.

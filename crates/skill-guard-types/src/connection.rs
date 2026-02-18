@@ -41,6 +41,83 @@ impl NetworkConnection {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    fn make_conn(pid: i32, process_name: &str, remote: &str) -> NetworkConnection {
+        NetworkConnection {
+            pid,
+            process_name: process_name.to_string(),
+            socket: SocketInfo {
+                family: SocketFamily::IPv4,
+                local_addr: "127.0.0.1:50000".parse().unwrap(),
+                remote_addr: remote.parse().unwrap(),
+                state: SocketState::Established,
+            },
+            first_seen: SystemTime::now(),
+        }
+    }
+
+    #[test]
+    fn test_connection_key_same_for_identical_connection() {
+        let c = make_conn(1, "curl", "1.2.3.4:443");
+        assert_eq!(c.connection_key(), c.connection_key());
+    }
+
+    #[test]
+    fn test_connection_key_differs_by_pid() {
+        let a = make_conn(1, "curl", "1.2.3.4:443");
+        let b = make_conn(2, "curl", "1.2.3.4:443");
+        assert_ne!(a.connection_key(), b.connection_key());
+    }
+
+    #[test]
+    fn test_connection_key_differs_by_process_name() {
+        let a = make_conn(1, "curl", "1.2.3.4:443");
+        let b = make_conn(1, "wget", "1.2.3.4:443");
+        assert_ne!(a.connection_key(), b.connection_key());
+    }
+
+    #[test]
+    fn test_connection_key_differs_by_remote_addr() {
+        let a = make_conn(1, "curl", "1.2.3.4:443");
+        let b = make_conn(1, "curl", "1.2.3.4:80");
+        assert_ne!(a.connection_key(), b.connection_key());
+    }
+
+    #[test]
+    fn test_timestamp_serde_roundtrip() {
+        // Use a fixed timestamp (seconds precision) to avoid sub-microsecond drift
+        let original = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let conn = NetworkConnection {
+            pid: 1,
+            process_name: "test".into(),
+            socket: SocketInfo {
+                family: SocketFamily::IPv4,
+                local_addr: "127.0.0.1:1".parse().unwrap(),
+                remote_addr: "127.0.0.1:2".parse().unwrap(),
+                state: SocketState::Established,
+            },
+            first_seen: original,
+        };
+
+        let json = serde_json::to_string(&conn).expect("serialize");
+        let decoded: NetworkConnection = serde_json::from_str(&json).expect("deserialize");
+
+        // Allow ±1ms tolerance for floating-point roundtrip
+        let diff = decoded
+            .first_seen
+            .duration_since(original)
+            .unwrap_or_else(|e| e.duration());
+        assert!(
+            diff < Duration::from_millis(1),
+            "timestamp drifted by {diff:?}"
+        );
+    }
+}
+
 mod timestamp_serde {
     use serde::{self, Deserialize, Deserializer, Serializer};
     use std::time::{SystemTime, UNIX_EPOCH};

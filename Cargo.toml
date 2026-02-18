@@ -1,8 +1,14 @@
 [workspace]
-members = ["crates/skill-guard-daemon", "crates/skill-guard-types"]
+members = [
+    "crates/skill-guard-common",
+    "crates/skill-guard-daemon",
+    "crates/skill-guard-file-daemon",
+    "crates/skill-guard-types",
+]
 resolver = "2"
 
 [workspace.package]
 version = "0.1.0"
-edition = "2021"
+edition = "2024"
+rust-version = "1.85"
 license = "MIT"

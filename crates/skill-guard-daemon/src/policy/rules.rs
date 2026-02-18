@@ -306,6 +306,51 @@ mod tests {
     }
 
     #[test]
+    fn test_matches_allow_port_hit_and_miss() {
+        use crate::config::{AllowConfig, PolicyConfig};
+
+        let config = PolicyConfig {
+            mode: "default-deny".into(),
+            allow: AllowConfig {
+                hosts: vec![],
+                ports: vec![80, 443],
+            },
+            block: None,
+        };
+        let rules = RuleSet::from_config(&config).unwrap();
+        assert!(rules.matches_allow_port(80));
+        assert!(rules.matches_allow_port(443));
+        assert!(!rules.matches_allow_port(8080));
+        assert!(!rules.matches_allow_port(0));
+    }
+
+    #[test]
+    fn test_glob_match_wildcard_does_not_match_base_domain_without_subdomain() {
+        // "*.github.com" should NOT match "github.com" (no subdomain)
+        assert!(!glob_match("*.github.com", "github.com"));
+    }
+
+    #[test]
+    fn test_matches_block_returns_none_for_allowed_host() {
+        use crate::config::{AllowConfig, BlockConfig, PolicyConfig};
+
+        let config = PolicyConfig {
+            mode: "default-deny".into(),
+            allow: AllowConfig {
+                hosts: vec![],
+                ports: vec![],
+            },
+            block: Some(BlockConfig {
+                hosts: vec!["*.ngrok.io".into()],
+                severity: None,
+            }),
+        };
+        let rules = RuleSet::from_config(&config).unwrap();
+        assert!(rules.matches_block("abc.ngrok.io").is_some());
+        assert!(rules.matches_block("example.com").is_none());
+    }
+
+    #[test]
     fn test_ruleset_block_cidr() {
         use crate::config::{AllowConfig, BlockConfig, PolicyConfig};
 
@@ -326,5 +371,24 @@ mod tests {
             Some(RiskLevel::Critical)
         );
         assert_eq!(rules.matches_block("10.0.0.1"), None);
+    }
+
+    #[test]
+    fn test_matches_block_returns_none_for_non_blocked_host() {
+        use crate::config::{AllowConfig, BlockConfig, PolicyConfig};
+
+        let config = PolicyConfig {
+            mode: "default-deny".into(),
+            allow: AllowConfig {
+                hosts: vec![],
+                ports: vec![],
+            },
+            block: Some(BlockConfig {
+                hosts: vec!["*.ngrok.io".into()],
+                severity: Some("high".into()),
+            }),
+        };
+        let rules = RuleSet::from_config(&config).unwrap();
+        assert_eq!(rules.matches_block("example.com"), None);
     }
 }
