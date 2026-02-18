@@ -97,4 +97,64 @@ mod tests {
         let conn = test_conn("127.0.0.1:443");
         assert_eq!(score(&conn, true, true, true), 25);
     }
+
+    #[test]
+    fn test_standard_port_80_no_port_penalty() {
+        // port_allowed=false but port is 80, which is considered standard
+        let conn = test_conn("127.0.0.1:80");
+        assert_eq!(score(&conn, true, false, false), 0);
+    }
+
+    #[test]
+    fn test_private_rfc1918_ip_no_ip_penalty() {
+        // 192.168.x.x is private; should not add 15
+        let conn = test_conn("192.168.1.1:8080");
+        // host not allowed (+30), port not standard (+20), private IP (no +15)
+        assert_eq!(score(&conn, false, false, false), 50);
+    }
+
+    #[test]
+    fn test_private_10_block_ip_no_ip_penalty() {
+        let conn = test_conn("10.0.0.1:443");
+        // host not allowed (+30), private IP (no +15)
+        assert_eq!(score(&conn, false, true, false), 30);
+    }
+
+    #[test]
+    fn test_link_local_ip_no_ip_penalty() {
+        let conn = test_conn("169.254.0.1:443");
+        assert_eq!(score(&conn, false, true, false), 30);
+    }
+
+    #[test]
+    fn test_all_factors_combined() {
+        // public IP + unknown host + non-standard port + high rate
+        let conn = test_conn("93.184.216.34:9999");
+        // unknown host (+30) + non-standard port (+20) + public IP (+15) + high rate (+25) = 90
+        assert_eq!(score(&conn, false, false, true), 90);
+        assert_eq!(
+            skill_guard_types::RiskLevel::from_score(90),
+            skill_guard_types::RiskLevel::Critical
+        );
+    }
+
+    #[test]
+    fn test_ipv6_public_adds_ip_penalty() {
+        // IPv6 is never considered private in the current impl, so always +15
+        let conn = NetworkConnection {
+            pid: 1234,
+            process_name: "test".to_string(),
+            socket: SocketInfo {
+                family: SocketFamily::IPv6,
+                local_addr: "[::1]:12345".parse().unwrap(),
+                remote_addr: "[2606:2800:220:1:248:1893:25c8:1946]:443"
+                    .parse()
+                    .unwrap(),
+                state: SocketState::Established,
+            },
+            first_seen: std::time::SystemTime::now(),
+        };
+        // host allowed, port allowed, not high rate; but non-loopback IPv6 adds 15
+        assert_eq!(score(&conn, true, true, false), 15);
+    }
 }

@@ -6,6 +6,7 @@ use anyhow::Result;
 use lru::LruCache;
 use rules::RuleSet;
 use skill_guard_types::{NetworkConnection, RiskLevel, Verdict};
+#[cfg(target_os = "macos")]
 use std::ffi::CStr;
 use std::net::IpAddr;
 use std::num::NonZeroUsize;
@@ -126,6 +127,18 @@ impl PolicyEngine {
 }
 
 fn reverse_lookup_hostname(ip: IpAddr) -> Option<String> {
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = ip;
+        return None;
+    }
+
+    #[cfg(target_os = "macos")]
+    reverse_lookup_hostname_macos(ip)
+}
+
+#[cfg(target_os = "macos")]
+fn reverse_lookup_hostname_macos(ip: IpAddr) -> Option<String> {
     let mut host_buf = [0 as libc::c_char; libc::NI_MAXHOST as usize];
 
     let result = match ip {
@@ -268,6 +281,57 @@ mod tests {
         let engine = PolicyEngine::from_config(&config).unwrap();
         let conn = make_conn("93.184.216.34:8080");
         assert_eq!(engine.evaluate(&conn), Verdict::Allow);
+    }
+
+    #[test]
+    fn test_host_allowed_but_port_not_in_list_is_denied() {
+        // 127.0.0.1 is in allow_hosts, but port 9090 is not in allow_ports
+        let engine = PolicyEngine::from_config(&test_config()).unwrap();
+        let conn = make_conn("127.0.0.1:9090");
+        match engine.evaluate(&conn) {
+            Verdict::Deny { reason, .. } => {
+                assert!(reason.contains("9090"), "reason should mention the port");
+            }
+            Verdict::Allow => panic!("expected deny when port is not allowed"),
+        }
+    }
+
+    #[test]
+    fn test_port_allowed_but_host_not_in_list_is_denied() {
+        // port 443 is allowed, but 1.2.3.4 is not in allow_hosts
+        let engine = PolicyEngine::from_config(&test_config()).unwrap();
+        let conn = make_conn("1.2.3.4:443");
+        match engine.evaluate(&conn) {
+            Verdict::Deny { reason, .. } => {
+                assert!(
+                    reason.contains("1.2.3.4"),
+                    "reason should mention the destination"
+                );
+            }
+            Verdict::Allow => panic!("expected deny when host is not allowed"),
+        }
+    }
+
+    #[test]
+    fn test_default_allow_still_denies_explicit_block_rules() {
+        // Even in default-allow mode, explicit block rules should produce a Deny verdict
+        let config = PolicyConfig {
+            mode: "default-allow".into(),
+            allow: AllowConfig {
+                hosts: vec![],
+                ports: vec![],
+            },
+            block: Some(BlockConfig {
+                hosts: vec!["93.184.216.34".into()],
+                severity: Some("critical".into()),
+            }),
+        };
+        let engine = PolicyEngine::from_config(&config).unwrap();
+        let conn = make_conn("93.184.216.34:443");
+        match engine.evaluate(&conn) {
+            Verdict::Deny { .. } => {}
+            Verdict::Allow => panic!("expected deny: block rules must fire even in default-allow"),
+        }
     }
 
     #[test]

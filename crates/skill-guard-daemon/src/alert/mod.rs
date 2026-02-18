@@ -30,4 +30,68 @@ impl AlertDispatcher {
             }
         }
     }
+
+    /// Returns true if this alert meets the notification severity threshold.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn meets_notification_threshold(&self, alert: &Alert) -> bool {
+        self.notify_enabled && alert.risk >= self.min_severity
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use skill_guard_types::{
+        NetworkConnection, RiskLevel, SocketFamily, SocketInfo, SocketState, Verdict,
+    };
+
+    fn make_alert(risk: RiskLevel) -> Alert {
+        Alert {
+            connection: NetworkConnection {
+                pid: 42,
+                process_name: "curl".into(),
+                socket: SocketInfo {
+                    family: SocketFamily::IPv4,
+                    local_addr: "127.0.0.1:54321".parse().unwrap(),
+                    remote_addr: "93.184.216.34:443".parse().unwrap(),
+                    state: SocketState::Established,
+                },
+                first_seen: std::time::SystemTime::now(),
+            },
+            verdict: Verdict::Deny {
+                reason: "test".into(),
+                risk,
+            },
+            risk,
+            message: "test alert".into(),
+        }
+    }
+
+    #[test]
+    fn test_dispatcher_below_threshold_does_not_notify() {
+        let d = AlertDispatcher::new(true, RiskLevel::High);
+        assert!(!d.meets_notification_threshold(&make_alert(RiskLevel::Low)));
+        assert!(!d.meets_notification_threshold(&make_alert(RiskLevel::Medium)));
+    }
+
+    #[test]
+    fn test_dispatcher_at_and_above_threshold_notifies() {
+        let d = AlertDispatcher::new(true, RiskLevel::High);
+        assert!(d.meets_notification_threshold(&make_alert(RiskLevel::High)));
+        assert!(d.meets_notification_threshold(&make_alert(RiskLevel::Critical)));
+    }
+
+    #[test]
+    fn test_dispatcher_notifications_disabled_never_notifies() {
+        let d = AlertDispatcher::new(false, RiskLevel::Low);
+        // Even Critical alerts should not trigger notifications when disabled
+        assert!(!d.meets_notification_threshold(&make_alert(RiskLevel::Critical)));
+    }
+
+    #[test]
+    fn test_dispatch_does_not_panic() {
+        // dispatch always logs; notification silently fails outside macOS
+        let d = AlertDispatcher::new(false, RiskLevel::Low);
+        d.dispatch(&make_alert(RiskLevel::High)); // should not panic
+    }
 }

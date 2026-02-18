@@ -166,6 +166,78 @@ mod tests {
     use super::*;
 
     #[test]
+    fn test_no_rotation_when_max_bytes_zero() {
+        let dir = std::env::temp_dir().join(format!(
+            "skill-guard-log-test-nobytes-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log_path = dir.join("daemon.log");
+
+        // max_bytes=0 means rotation is disabled
+        let mut writer = SizeRotatingFile::new(&log_path, 0, 3).unwrap();
+        writer.write_all(&[b'x'; 200]).unwrap();
+        writer.write_all(&[b'y'; 200]).unwrap();
+        writer.flush().unwrap();
+
+        // Only the main log should exist; no backups
+        assert!(log_path.exists());
+        assert!(!log_path.with_file_name("daemon.log.1").exists());
+
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn test_keep_files_zero_truncates_without_backup() {
+        let dir = std::env::temp_dir().join(format!(
+            "skill-guard-log-test-keepzero-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log_path = dir.join("daemon.log");
+
+        // keep_files=0: on rotation the current file is simply truncated, no backups
+        let mut writer = SizeRotatingFile::new(&log_path, 64, 0).unwrap();
+        writer.write_all(&[b'a'; 80]).unwrap(); // triggers rotation
+        writer.flush().unwrap();
+
+        assert!(log_path.exists());
+        assert!(!log_path.with_file_name("daemon.log.1").exists());
+
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn test_write_below_limit_does_not_rotate() {
+        let dir = std::env::temp_dir().join(format!(
+            "skill-guard-log-test-norate-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log_path = dir.join("daemon.log");
+
+        let mut writer = SizeRotatingFile::new(&log_path, 1024, 2).unwrap();
+        writer.write_all(&[b'z'; 50]).unwrap();
+        writer.flush().unwrap();
+
+        assert!(log_path.exists());
+        // File should contain the data written, not be truncated
+        assert_eq!(std::fs::metadata(&log_path).unwrap().len(), 50);
+        assert!(!log_path.with_file_name("daemon.log.1").exists());
+
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn test_size_rotation_creates_and_limits_backups() {
         let dir = std::env::temp_dir().join(format!(
             "skill-guard-log-test-{}",

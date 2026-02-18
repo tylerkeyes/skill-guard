@@ -159,6 +159,47 @@ mod tests {
     }
 
     #[test]
+    fn test_record_connection_not_high_rate_below_threshold() {
+        let mut state = DaemonState::new(60);
+        let pid = 99;
+        for _ in 0..20 {
+            assert!(!state.record_connection(pid));
+        }
+    }
+
+    #[test]
+    fn test_record_connection_high_rate_above_threshold() {
+        let mut state = DaemonState::new(60);
+        let pid = 99;
+        for _ in 0..20 {
+            state.record_connection(pid);
+        }
+        // The 21st connection within the window should report high rate
+        assert!(state.record_connection(pid));
+    }
+
+    #[test]
+    fn test_record_connection_pids_tracked_independently() {
+        let mut state = DaemonState::new(60);
+        for _ in 0..21 {
+            state.record_connection(1);
+        }
+        // PID 2 has no connections yet so should not be high rate
+        assert!(!state.record_connection(2));
+    }
+
+    #[test]
+    fn test_update_processes_clears_connection_counts_for_stale_pid() {
+        let mut state = DaemonState::new(60);
+        for _ in 0..21 {
+            state.record_connection(42);
+        }
+        assert!(state.connection_counts.contains_key(&42));
+        state.update_processes(vec![]); // remove all
+        assert!(!state.connection_counts.contains_key(&42));
+    }
+
+    #[test]
     fn test_update_processes_removes_stale_pid_state() {
         let mut state = DaemonState::new(60);
         state.update_processes(vec![process(1, "curl"), process(2, "node")]);

@@ -319,6 +319,108 @@ cooldown_seconds = 60
     }
 
     #[test]
+    fn test_load_valid_toml_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "skill-guard-load-valid-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        write_test_config(&path, 250, "debug", "node", "*.github.com");
+
+        let config = Config::load(&path).unwrap();
+        assert_eq!(config.daemon.poll_interval_ms, 250);
+        assert_eq!(config.daemon.log_level, "debug");
+        assert_eq!(config.processes.watch, vec!["node".to_string()]);
+        assert_eq!(
+            config.policy.allow.hosts,
+            vec!["*.github.com".to_string()]
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn test_load_missing_file_returns_error() {
+        let result = Config::load(Path::new("/nonexistent/path/config.toml"));
+        assert!(result.is_err());
+        let msg = format!("{:#}", result.unwrap_err());
+        assert!(
+            msg.contains("reading config"),
+            "error message should mention the read failure: {msg}"
+        );
+    }
+
+    #[test]
+    fn test_load_invalid_toml_returns_error() {
+        let dir = std::env::temp_dir().join(format!(
+            "skill-guard-load-invalid-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("bad.toml");
+        std::fs::write(&path, b"this is not valid toml = [[[").unwrap();
+
+        let result = Config::load(&path);
+        assert!(result.is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn test_parsed_block_severity_defaults_to_medium_when_omitted() {
+        let mut config = Config::default_config();
+        // Remove the severity field from the block config
+        if let Some(block) = config.policy.block.as_mut() {
+            block.severity = None;
+        }
+        let severity = config.policy.parsed_block_severity().unwrap();
+        assert_eq!(severity, Some(skill_guard_types::RiskLevel::Medium));
+    }
+
+    #[test]
+    fn test_parsed_block_severity_all_levels() {
+        for (input, expected) in &[
+            ("low", skill_guard_types::RiskLevel::Low),
+            ("medium", skill_guard_types::RiskLevel::Medium),
+            ("high", skill_guard_types::RiskLevel::High),
+            ("critical", skill_guard_types::RiskLevel::Critical),
+        ] {
+            let mut config = Config::default_config();
+            if let Some(block) = config.policy.block.as_mut() {
+                block.severity = Some((*input).to_string());
+            }
+            assert_eq!(
+                config.policy.parsed_block_severity().unwrap().unwrap(),
+                *expected,
+                "failed for input '{input}'"
+            );
+        }
+    }
+
+    #[test]
+    fn test_layered_config_uses_defaults_when_no_files_present() {
+        // All optional paths point to nonexistent files; result should equal defaults
+        let config = Config::load_layered_with_paths(
+            Some(Path::new("/nonexistent/system.toml")),
+            Some(Path::new("/nonexistent/user.toml")),
+            None,
+            None,
+        )
+        .unwrap();
+        let defaults = Config::default_config();
+        assert_eq!(
+            config.daemon.poll_interval_ms,
+            defaults.daemon.poll_interval_ms
+        );
+        assert_eq!(config.processes.watch, defaults.processes.watch);
+    }
+
+    #[test]
     fn test_layered_precedence_system_user_cli_and_log_level_override() {
         let base = std::env::temp_dir().join(format!(
             "skill-guard-config-test-{}",
