@@ -1,0 +1,36 @@
+{
+  "cli_version": "0.4.5",
+  "checkpoint_id": "00a80d293ccf",
+  "strategy": "manual-commit",
+  "branch": "claude/analyze-test-coverage-yN1Iq",
+  "checkpoints_count": 0,
+  "files_touched": [
+    "Cargo.toml",
+    "crates/skill-guard-daemon/Cargo.toml",
+    "crates/skill-guard-daemon/src/alert/mod.rs",
+    "crates/skill-guard-daemon/src/config.rs",
+    "crates/skill-guard-daemon/src/logging.rs",
+    "crates/skill-guard-daemon/src/main.rs",
+    "crates/skill-guard-daemon/src/monitor/socket_poller.rs",
+    "crates/skill-guard-daemon/src/policy/mod.rs",
+    "crates/skill-guard-daemon/src/policy/risk.rs",
+    "crates/skill-guard-daemon/src/policy/rules.rs",
+    "crates/skill-guard-daemon/src/state.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/00/a80d293ccf/0/metadata.json",
+      "transcript": "/00/a80d293ccf/0/full.jsonl",
+      "context": "/00/a80d293ccf/0/context.md",
+      "content_hash": "/00/a80d293ccf/0/content_hash.txt",
+      "prompt": "/00/a80d293ccf/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 112,
+    "cache_creation_tokens": 63443,
+    "cache_read_tokens": 4528282,
+    "output_tokens": 9319,
+    "api_call_count": 112
+  }
+}

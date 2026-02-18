@@ -1,0 +1,40 @@
+{
+  "cli_version": "0.4.5",
+  "checkpoint_id": "00a80d293ccf",
+  "session_id": "426858b9-7e21-4ca0-ae25-adc3c4734966",
+  "strategy": "manual-commit",
+  "created_at": "2026-02-18T02:48:28.340659Z",
+  "branch": "claude/analyze-test-coverage-yN1Iq",
+  "checkpoints_count": 0,
+  "files_touched": [
+    "Cargo.toml",
+    "crates/skill-guard-daemon/Cargo.toml",
+    "crates/skill-guard-daemon/src/alert/mod.rs",
+    "crates/skill-guard-daemon/src/config.rs",
+    "crates/skill-guard-daemon/src/logging.rs",
+    "crates/skill-guard-daemon/src/main.rs",
+    "crates/skill-guard-daemon/src/monitor/socket_poller.rs",
+    "crates/skill-guard-daemon/src/policy/mod.rs",
+    "crates/skill-guard-daemon/src/policy/risk.rs",
+    "crates/skill-guard-daemon/src/policy/rules.rs",
+    "crates/skill-guard-daemon/src/state.rs"
+  ],
+  "agent": "Claude Code",
+  "token_usage": {
+    "input_tokens": 112,
+    "cache_creation_tokens": 63443,
+    "cache_read_tokens": 4528282,
+    "output_tokens": 9319,
+    "api_call_count": 112
+  },
+  "initial_attribution": {
+    "calculated_at": "2026-02-18T02:48:28.105462Z",
+    "agent_lines": 232,
+    "human_added": 4167,
+    "human_modified": 149,
+    "human_removed": 0,
+    "total_committed": 4548,
+    "agent_percentage": 5.101143359718558
+  },
+  "transcript_path": ".claude/projects/-Users-tylerkeyes-development-skill-guard/426858b9-7e21-4ca0-ae25-adc3c4734966.jsonl"
+}

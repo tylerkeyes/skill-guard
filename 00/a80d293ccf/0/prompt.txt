@@ -1,0 +1,221 @@
+Implement the following plan:
+
+# Skill-Guard Implementation Plan
+
+## Context
+
+AI agent skill files (e.g., Claude Code skills in `.claude/skills/`) are a growing attack vector — Snyk research found 12% of skills on ClawHub contained malicious code. These skills can instruct agents to download and execute remote payloads, exfiltrate credentials, or establish reverse shells. Skill-guard is a lightweight Rust daemon for macOS that passively monitors outgoing network connections from configurable processes, evaluates them against a policy engine, and alerts via macOS notifications when suspicious activity is detected.
+
+## Key Architecture Decision
+
+**The Endpoint Security framework does NOT expose TCP/UDP network socket events** — only Unix domain sockets. IP network monitoring requires either Network Extension (heavy, requires System Extension packaging) or `libproc` polling (lightweight, no special entitlements).
+
+**Chosen approach: Two-tier architecture**
+- **Tier 1 (MVP)**: Poll open sockets via `libproc` crate per monitored PID, diff snapshots to detect new connections. No entitlements needed, runs with `sudo`.
+- **Tier 2 (future)**: Add ES framework behind a feature flag for real-time process tree tracking (EXEC/FORK/EXIT events), combined with `libproc` polling for network state.
+
+## Project Structure
+
+```
+skill-guard/
+  Cargo.toml                          # Workspace root
+  config/
+    skill-guard.toml                  # Default config
+    com.skill-guard.daemon.plist      # launchd plist
+  crates/
+    skill-guard-daemon/
+      Cargo.toml
+      src/
+        main.rs                       # Entry point, signal handling, daemon loop
+        config.rs                     # TOML config parsing
+        daemon.rs                     # Lifecycle: startup, shutdown, launchd
+        logging.rs                    # Structured JSON logging
+        state.rs                      # Shared state (connection cache, process map)
+        monitor/
+          mod.rs                      # Monitor trait + orchestration
+          process_tracker.rs          # Process discovery via sysinfo
+          socket_poller.rs            # libproc socket enumeration + snapshot diffing
+          es_monitor.rs               # ES framework stub (Tier 2, feature-gated)
+        policy/
+          mod.rs                      # Policy engine: evaluate connection -> verdict
+          rules.rs                    # Rule types: allowlist, blocklist, patterns
+          risk.rs                     # Risk scoring (unknown dest, non-std port, etc.)
+        alert/
+          mod.rs                      # Alert dispatcher with dedup cooldown
+          notification.rs             # macOS native notifications
+          log_alert.rs                # Structured log alerts
+    skill-guard-types/
+      Cargo.toml
+      src/
+        lib.rs
+        connection.rs                 # NetworkConnection, SocketInfo
+        process.rs                    # ProcessInfo
+        policy.rs                     # PolicyRule, Verdict, RiskLevel
+        event.rs                      # NetworkEvent, Alert
+```
+
+## Core Dependencies
+
+| Crate | Purpose |
+|---|---|
+| `tokio` (full) | Async runtime, timers, signal handling |
+| `sysinfo` | Process enumeration by name/path |
+| `libproc` | macOS `proc_pidinfo` for socket enumeration per PID |
+| `toml` + `serde` | Config parsing |
+| `tracing` + `tracing-subscriber` + `tracing-appender` | Structured JSON logging with rolling files |
+| `mac-notification-sys` | macOS native notification center |
+| `anyhow` | Error handling |
+| `lru` | Alert deduplication cache |
+| `endpoint-sec` (optional, feature-gated) | ES framework for Tier 2 |
+
+## Implementation Phases
+
+### Phase 1: MVP — Compiles and Monitors (first implementation pass)
+
+1. Initialize Cargo workspace with `skill-guard-daemon` and `skill-guard-types` crates
+2. Define core types: `NetworkConnection`, `SocketInfo`, `ProcessInfo`, `NetworkEvent`, `Alert`, `RiskLevel`
+3. Implement `Config` with TOML parsing and default config
+4. Implement `ProcessTracker` — uses `sysinfo` to find PIDs matching configured process names/paths
+5. Implement `SocketPoller` — uses `libproc` to enumerate open sockets per PID, diffs snapshots at 500ms intervals to detect new connections
+6. Implement basic `PolicyEngine` with allowlist-only rules
+7. Implement `MacNotifier` via `mac-notification-sys`
+8. Wire up main event loop: poller -> policy engine -> alert dispatcher
+9. Add SIGTERM/SIGINT handling for graceful shutdown
+
+**Deliverable**: `sudo cargo run` watches configured processes, logs new connections as JSON, sends macOS notifications for connections not in allowlist.
+
+### Phase 2: Policy Engine Hardening
+
+1. Add blocklist rules with host glob and CIDR pattern matching
+2. Implement risk scoring (unknown dest +30, non-std port +20, raw IP +15, high rate +25)
+3. Add rate limiting detection
+4. Add alert dedup via LRU cache with 60s cooldown per (pid, destination)
+5. Add layered config: system `/etc/skill-guard/` + user `~/.config/skill-guard/` + CLI overrides
+6. Write unit tests for policy engine and socket diffing
+
+### Phase 3: ES Framework Integration (feature-gated)
+
+1. Add `endpoint-sec` behind `--features endpoint-security`
+2. Subscribe to `NOTIFY_EXEC`, `NOTIFY_FORK`, `NOTIFY_EXIT` for real-time process tree
+3. Subscribe to `NOTIFY_UIPC_CONNECT` for Unix domain socket monitoring
+4. Replace polling-based `ProcessTracker.refresh()` with event-driven updates
+5. Document entitlement signing and TCC approval requirements
+
+### Phase 4: Production Readiness
+
+1. launchd plist and installer script
+2. Log rotation
+3. Performance validation (target: <1% CPU, <20MB RSS)
+4. Documentation
+
+## Default Config
+
+```toml
+[daemon]
+poll_interval_ms = 500
+log_file = "/usr/local/var/log/skill-guard/daemon.log"
+log_level = "info"
+
+[processes]
+watch = ["claude", "node", "python3", "curl", "wget"]
+
+[policy]
+mode = "default-deny"
+
+[policy.allow]
+hosts = ["*.anthropic.com", "*.github.com", "*.githubusercontent.com",
+         "*.npmjs.org", "*.pypi.org", "127.0.0.1", "::1"]
+ports = [443, 80]
+
+[policy.block]
+hosts = ["*.ngrok.io", "*.serveo.net"]
+severity = "high"
+
+[notifications]
+enabled = true
+min_severity = "medium"
+cooldown_seconds = 60
+```
+
+## Verification
+
+1. `cargo build --release` compiles clean
+2. `cargo test` passes all unit tests
+3. Manual test: `sudo cargo run`, then `curl http://example.com` in another terminal — verify JSON log entry + macOS notification appear
+4. Performance: measure CPU over 10 min with 5 watched processes — must be <1%
+
+
+If you need specific details from before exiting plan mode (like exact code snippets, error messages, or content you generated), read the full transcript at: /Users/tylerkeyes/.REDACTED.jsonl
+
+---
+
+Were all parts of the original plan implemented?
+
+---
+
+Yes, please implement each phase. Utilize subagents for specific tasks
+
+---
+
+<task-notification>
+<task-id>a52c2bc</task-id>
+<status>completed</status>
+<summary>Agent "CIDR matching + rate limiting" completed</summary>
+<result>You've hit your limit · resets Feb 19 at 7am (America/New_York)</result>
+<usage>total_tokens: 0
+tool_uses: 9
+duration_ms: 54260</usage>
+</task-notification>
+Full transcript available at: /private/tmp/claude-501/-Users-tylerkeyes-development-skill-guard/tasks/a52c2bc.output
+
+---
+
+<task-notification>
+<task-id>ac82dc3</task-id>
+<status>completed</status>
+<summary>Agent "Layered config + CLI parsing" completed</summary>
+<result>You've hit your limit · resets Feb 19 at 7am (America/New_York)</result>
+<usage>total_tokens: 0
+tool_uses: 4
+duration_ms: 44984</usage>
+</task-notification>
+Full transcript available at: /private/tmp/claude-501/-Users-tylerkeyes-development-skill-guard/tasks/ac82dc3.output
+
+---
+
+<task-notification>
+<task-id>a1e3230</task-id>
+<status>completed</status>
+<summary>Agent "Socket diffing + state tests" completed</summary>
+<result>You've hit your limit · resets Feb 19 at 7am (America/New_York)</result>
+<usage>total_tokens: 0
+tool_uses: 2
+duration_ms: 25083</usage>
+</task-notification>
+Full transcript available at: /private/tmp/claude-501/-Users-tylerkeyes-development-skill-guard/tasks/a1e3230.output
+
+---
+
+<task-notification>
+<task-id>ad46b7d</task-id>
+<status>completed</status>
+<summary>Agent "ES framework stub file" completed</summary>
+<result>You've hit your limit · resets Feb 19 at 7am (America/New_York)</result>
+<usage>total_tokens: 0
+tool_uses: 0
+duration_ms: 220</usage>
+</task-notification>
+Full transcript available at: /private/tmp/claude-501/-Users-tylerkeyes-development-skill-guard/tasks/ad46b7d.output
+
+---
+
+<task-notification>
+<task-id>a4508af</task-id>
+<status>completed</status>
+<summary>Agent "Production readiness + docs" completed</summary>
+<result>You've hit your limit · resets Feb 19 at 7am (America/New_York)</result>
+<usage>total_tokens: 0
+tool_uses: 0
+duration_ms: 147</usage>
+</task-notification>
+Full transcript available at: /private/tmp/claude-501/-Users-tylerkeyes-development-skill-guard/tasks/a4508af.output
