@@ -7,12 +7,15 @@
 
 ## Architecture Overview
 
-The project is a Cargo workspace with four crates:
+The project is a Cargo workspace with five crates:
 
 - `crates/skill-guard-common`: shared logging/runtime utilities.
 - `crates/skill-guard-daemon`: network runtime daemon, monitoring, policy evaluation, alerting.
 - `crates/skill-guard-file-daemon`: file-monitor daemon, scanner, enforcement workflow.
+- `crates/skill-guard-sim`: activity generator process for live daemon validation.
 - `crates/skill-guard-types`: shared data types (`NetworkConnection`, `Alert`, `RiskLevel`, etc.).
+
+For detailed crate responsibilities and change guidance, see `docs/crates-overview.md`.
 
 Current monitoring path (Tier 1):
 
@@ -43,6 +46,24 @@ This workspace targets Rust 2024 edition (`rustc` 1.85+).
 cargo build --release
 cargo test
 ```
+
+## Simulation and Validation
+
+Deterministic replay (no root required):
+
+```bash
+cargo run -p skill-guard-daemon -- --simulate ./config/simulation/network-scenario.json
+cargo run -p skill-guard-file-daemon -- --simulate ./config/simulation/file-scenario.json
+```
+
+Live process simulation (run daemons normally, then generate traffic/files):
+
+```bash
+cargo run -p skill-guard-sim -- --profile mixed --repeat 5 --output-dir /tmp/skill-guard-sim
+```
+
+For complete workflows (including watch-list setup and sample files), see
+`docs/simulation-testing.md`.
 
 ## Configuration
 

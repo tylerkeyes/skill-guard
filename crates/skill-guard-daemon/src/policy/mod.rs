@@ -43,6 +43,7 @@ impl PolicyEngine {
     }
 
     /// Evaluate a connection and return a verdict.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn evaluate(&self, conn: &NetworkConnection) -> Verdict {
         self.evaluate_with_context(conn, false)
     }
@@ -102,10 +103,10 @@ impl PolicyEngine {
 
     fn host_candidates(&self, ip: IpAddr) -> Vec<String> {
         let mut candidates = vec![ip.to_string()];
-        if let Some(hostname) = self.resolve_hostname(ip) {
-            if !candidates.iter().any(|item| item == &hostname) {
-                candidates.push(hostname);
-            }
+        if let Some(hostname) = self.resolve_hostname(ip)
+            && !candidates.iter().any(|item| item == &hostname)
+        {
+            candidates.push(hostname);
         }
         candidates
     }

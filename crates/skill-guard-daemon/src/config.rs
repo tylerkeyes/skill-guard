@@ -4,6 +4,7 @@ use skill_guard_types::RiskLevel;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Config {
     pub daemon: DaemonConfig,
     pub processes: ProcessConfig,
@@ -12,6 +13,7 @@ pub struct Config {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DaemonConfig {
     pub poll_interval_ms: u64,
     pub log_file: PathBuf,
@@ -23,11 +25,13 @@ pub struct DaemonConfig {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ProcessConfig {
     pub watch: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PolicyConfig {
     pub mode: String,
     pub allow: AllowConfig,
@@ -35,18 +39,21 @@ pub struct PolicyConfig {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AllowConfig {
     pub hosts: Vec<String>,
     pub ports: Vec<u16>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BlockConfig {
     pub hosts: Vec<String>,
     pub severity: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct NotificationConfig {
     pub enabled: bool,
     pub min_severity: String,
@@ -60,6 +67,7 @@ pub enum PolicyModeSetting {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ConfigOverlay {
     daemon: Option<DaemonConfigOverlay>,
     processes: Option<ProcessConfigOverlay>,
@@ -68,6 +76,7 @@ struct ConfigOverlay {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct DaemonConfigOverlay {
     poll_interval_ms: Option<u64>,
     log_file: Option<PathBuf>,
@@ -77,11 +86,13 @@ struct DaemonConfigOverlay {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ProcessConfigOverlay {
     watch: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct PolicyConfigOverlay {
     mode: Option<String>,
     allow: Option<AllowConfigOverlay>,
@@ -89,18 +100,21 @@ struct PolicyConfigOverlay {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct AllowConfigOverlay {
     hosts: Option<Vec<String>>,
     ports: Option<Vec<u16>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct BlockConfigOverlay {
     hosts: Option<Vec<String>>,
     severity: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct NotificationConfigOverlay {
     enabled: Option<bool>,
     min_severity: Option<String>,
@@ -122,6 +136,11 @@ fn default_log_rotation_keep_files() -> usize {
 }
 
 impl Config {
+    #[cfg(test)]
+    pub fn load(path: &Path) -> Result<Self> {
+        Self::load_layered_with_paths(None, None, Some(path), None)
+    }
+
     pub fn validate(&self) -> Result<()> {
         self.policy.parsed_mode()?;
         self.policy.parsed_block_severity()?;
@@ -490,10 +509,7 @@ cooldown_seconds = 60
         assert_eq!(config.daemon.poll_interval_ms, 250);
         assert_eq!(config.daemon.log_level, "debug");
         assert_eq!(config.processes.watch, vec!["node".to_string()]);
-        assert_eq!(
-            config.policy.allow.hosts,
-            vec!["*.github.com".to_string()]
-        );
+        assert_eq!(config.policy.allow.hosts, vec!["*.github.com".to_string()]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -524,6 +540,23 @@ cooldown_seconds = 60
         let result = Config::load(&path);
         assert!(result.is_err());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn test_load_unknown_field_returns_error() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("unknown-field.toml");
+        std::fs::write(
+            &path,
+            r#"[daemon]
+unknown_daemon_key = 1
+"#,
+        )
+        .unwrap();
+
+        let result = Config::load(&path);
+        assert!(result.is_err());
+        assert!(format!("{:#}", result.unwrap_err()).contains("unknown field"));
     }
 
     #[test]

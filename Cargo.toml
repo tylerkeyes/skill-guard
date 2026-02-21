@@ -3,6 +3,7 @@ members = [
     "crates/skill-guard-common",
     "crates/skill-guard-daemon",
     "crates/skill-guard-file-daemon",
+    "crates/skill-guard-sim",
     "crates/skill-guard-types",
 ]
 resolver = "2"

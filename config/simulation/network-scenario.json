@@ -1,0 +1,56 @@
+{
+  "ticks": [
+    {
+      "processes": [
+        {
+          "pid": 9001,
+          "name": "sim-client",
+          "exe_path": "/tmp/skill-guard-sim",
+          "parent_pid": null
+        }
+      ],
+      "sockets_by_pid": [
+        {
+          "pid": 9001,
+          "sockets": [
+            {
+              "family": "IPv4",
+              "local_addr": "10.0.0.2:50000",
+              "remote_addr": "127.0.0.1:443",
+              "state": "Established"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "processes": [
+        {
+          "pid": 9001,
+          "name": "sim-client",
+          "exe_path": "/tmp/skill-guard-sim",
+          "parent_pid": null
+        }
+      ],
+      "sockets_by_pid": [
+        {
+          "pid": 9001,
+          "sockets": [
+            {
+              "family": "IPv4",
+              "local_addr": "10.0.0.2:50000",
+              "remote_addr": "127.0.0.1:443",
+              "state": "Established"
+            },
+            {
+              "family": "IPv4",
+              "local_addr": "10.0.0.2:50001",
+              "remote_addr": "93.184.216.34:8080",
+              "state": "Established"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -19,6 +19,7 @@ pub enum SocketState {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SocketInfo {
     pub family: SocketFamily,
     pub local_addr: SocketAddr,

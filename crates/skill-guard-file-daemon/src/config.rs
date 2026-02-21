@@ -3,6 +3,7 @@ use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Config {
     pub daemon: DaemonConfig,
     pub processes: ProcessConfig,
@@ -11,6 +12,7 @@ pub struct Config {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DaemonConfig {
     pub poll_interval_ms: u64,
     pub log_file: PathBuf,
@@ -22,11 +24,13 @@ pub struct DaemonConfig {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ProcessConfig {
     pub watch: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct FileMonitorConfig {
     pub enabled: bool,
     #[serde(default = "default_backend")]
@@ -44,6 +48,7 @@ pub struct FileMonitorConfig {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct NotificationConfig {
     pub enabled: bool,
     pub cooldown_seconds: u64,
@@ -72,6 +77,7 @@ pub enum TimeoutDecisionSetting {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ConfigOverlay {
     daemon: Option<DaemonConfigOverlay>,
     processes: Option<ProcessConfigOverlay>,
@@ -80,6 +86,7 @@ struct ConfigOverlay {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct DaemonConfigOverlay {
     poll_interval_ms: Option<u64>,
     log_file: Option<PathBuf>,
@@ -89,11 +96,13 @@ struct DaemonConfigOverlay {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ProcessConfigOverlay {
     watch: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct FileMonitorConfigOverlay {
     enabled: Option<bool>,
     backend: Option<String>,
@@ -106,6 +115,7 @@ struct FileMonitorConfigOverlay {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct NotificationConfigOverlay {
     enabled: Option<bool>,
     cooldown_seconds: Option<u64>,
@@ -505,5 +515,22 @@ max_scan_bytes = 4096
         assert_eq!(config.file_monitor.max_scan_bytes, 4096);
 
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn test_unknown_field_in_toml_returns_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_path = dir.path().join("unknown-field.toml");
+        std::fs::write(
+            &cfg_path,
+            r#"[daemon]
+unknown_daemon_key = 1
+"#,
+        )
+        .unwrap();
+
+        let result = Config::load_layered_with_paths(None, None, Some(&cfg_path), None);
+        assert!(result.is_err());
+        assert!(format!("{:#}", result.unwrap_err()).contains("unknown field"));
     }
 }

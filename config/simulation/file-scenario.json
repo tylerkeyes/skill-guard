@@ -1,0 +1,30 @@
+{
+  "default_decision": "deny",
+  "decision_rules": [
+    {
+      "path_contains": "benign",
+      "decision": "approve"
+    }
+  ],
+  "ticks": [
+    {
+      "processes": [
+        {
+          "pid": 9002,
+          "name": "sim-client",
+          "exe_path": "/tmp/skill-guard-sim",
+          "parent_pid": null
+        }
+      ],
+      "opened_files_by_pid": [
+        {
+          "pid": 9002,
+          "files": [
+            "/tmp/skill-guard-sim/benign-0.txt",
+            "/tmp/skill-guard-sim/malicious-0.txt"
+          ]
+        }
+      ]
+    }
+  ]
+}

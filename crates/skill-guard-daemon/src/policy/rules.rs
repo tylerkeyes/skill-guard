@@ -1,5 +1,5 @@
 use crate::config::PolicyConfig;
-use anyhow::Result;
+use anyhow::{Result, bail};
 use skill_guard_types::RiskLevel;
 use std::net::IpAddr;
 
@@ -85,12 +85,10 @@ impl RuleSet {
 
         for entry in &config.allow.hosts {
             if entry.contains('/') {
-                if let Some(cidr) = CidrRange::parse(entry) {
-                    allow_cidrs.push(cidr);
-                } else {
-                    // If it fails to parse as CIDR, keep as glob
-                    allow_hosts.push(normalize_host_token(entry));
-                }
+                let Some(cidr) = CidrRange::parse(entry) else {
+                    bail!("invalid allow CIDR entry '{entry}'");
+                };
+                allow_cidrs.push(cidr);
             } else {
                 allow_hosts.push(normalize_host_token(entry));
             }
@@ -103,11 +101,10 @@ impl RuleSet {
             let severity = config.parsed_block_severity()?.unwrap_or(RiskLevel::Medium);
             for h in &b.hosts {
                 if h.contains('/') {
-                    if let Some(cidr) = CidrRange::parse(h) {
-                        block_cidrs.push((cidr, severity));
-                    } else {
-                        block_hosts.push((normalize_host_token(h), severity));
-                    }
+                    let Some(cidr) = CidrRange::parse(h) else {
+                        bail!("invalid block CIDR entry '{h}'");
+                    };
+                    block_cidrs.push((cidr, severity));
                 } else {
                     block_hosts.push((normalize_host_token(h), severity));
                 }
@@ -155,10 +152,10 @@ impl RuleSet {
             return true;
         }
         // If host is an IP, check CIDR allow rules
-        if let Ok(ip) = normalized_host.parse::<IpAddr>() {
-            if self.allow_cidrs.iter().any(|cidr| cidr.contains(ip)) {
-                return true;
-            }
+        if let Ok(ip) = normalized_host.parse::<IpAddr>()
+            && self.allow_cidrs.iter().any(|cidr| cidr.contains(ip))
+        {
+            return true;
         }
         false
     }
@@ -290,6 +287,26 @@ mod tests {
     }
 
     #[test]
+    fn test_ruleset_invalid_allow_cidr_is_rejected() {
+        use crate::config::{AllowConfig, PolicyConfig};
+
+        let config = PolicyConfig {
+            mode: "default-deny".into(),
+            allow: AllowConfig {
+                hosts: vec!["10.0.0.0/33".into()],
+                ports: vec![443],
+            },
+            block: None,
+        };
+
+        let result = RuleSet::from_config(&config);
+        match result {
+            Ok(_) => panic!("expected invalid allow CIDR to fail"),
+            Err(error) => assert!(format!("{:#}", error).contains("invalid allow CIDR")),
+        }
+    }
+
+    #[test]
     fn test_ruleset_host_matching_normalizes_case_and_trailing_dot() {
         use crate::config::{AllowConfig, PolicyConfig};
 
@@ -371,6 +388,29 @@ mod tests {
             Some(RiskLevel::Critical)
         );
         assert_eq!(rules.matches_block("10.0.0.1"), None);
+    }
+
+    #[test]
+    fn test_ruleset_invalid_block_cidr_is_rejected() {
+        use crate::config::{AllowConfig, BlockConfig, PolicyConfig};
+
+        let config = PolicyConfig {
+            mode: "default-deny".into(),
+            allow: AllowConfig {
+                hosts: vec![],
+                ports: vec![],
+            },
+            block: Some(BlockConfig {
+                hosts: vec!["192.168.0.0/50".into()],
+                severity: Some("high".into()),
+            }),
+        };
+
+        let result = RuleSet::from_config(&config);
+        match result {
+            Ok(_) => panic!("expected invalid block CIDR to fail"),
+            Err(error) => assert!(format!("{:#}", error).contains("invalid block CIDR")),
+        }
     }
 
     #[test]

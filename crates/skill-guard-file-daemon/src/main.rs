@@ -1,24 +1,29 @@
 mod alert;
 mod config;
 mod control;
+mod engine;
 mod monitor;
 mod scanner;
+mod simulation;
 mod state;
 
-use crate::alert::{AlertDispatcher, FileAlert};
-use crate::config::{Config, DenyAction, TimeoutDecisionSetting};
+use crate::alert::AlertDispatcher;
+use crate::config::{Config, TimeoutDecisionSetting};
 use crate::control::Decision;
+use crate::engine::{DecisionProvider, FileMonitorBackend, ProcessController};
 use crate::monitor::{FilePoller, ProcessTracker};
 use crate::scanner::FileScanner;
 use crate::state::DaemonState;
 use anyhow::{Result, bail};
+use skill_guard_types::ProcessInfo;
 use std::path::PathBuf;
 use tokio::time::{Duration, interval};
-use tracing::{error, info, trace, warn};
+use tracing::{error, info};
 
 struct CliArgs {
     config_path: Option<PathBuf>,
     log_level: Option<String>,
+    simulate_path: Option<PathBuf>,
 }
 
 fn print_help() {
@@ -27,6 +32,7 @@ fn print_help() {
     eprintln!("Options:");
     eprintln!("  --config <PATH>      Path to config file");
     eprintln!("  --log-level <LEVEL>  Override log level (trace, debug, info, warn, error)");
+    eprintln!("  --simulate <PATH>    Run deterministic simulation scenario (JSON) and exit");
     eprintln!("  --help               Show help");
 }
 
@@ -35,6 +41,7 @@ fn parse_args() -> Result<CliArgs> {
     let mut cli = CliArgs {
         config_path: None,
         log_level: None,
+        simulate_path: None,
     };
 
     while let Some(arg) = args.next() {
@@ -62,6 +69,12 @@ fn parse_args() -> Result<CliArgs> {
                 }
                 cli.log_level = Some(value);
             }
+            "--simulate" => {
+                let value = args
+                    .next()
+                    .ok_or_else(|| anyhow::anyhow!("--simulate requires a value"))?;
+                cli.simulate_path = Some(PathBuf::from(value));
+            }
             other => {
                 bail!("unknown argument '{}'. Use --help for usage.", other);
             }
@@ -69,6 +82,52 @@ fn parse_args() -> Result<CliArgs> {
     }
 
     Ok(cli)
+}
+
+struct SystemFileMonitorBackend {
+    tracker: ProcessTracker,
+    file_poller: FilePoller,
+}
+
+impl SystemFileMonitorBackend {
+    fn new(config: &Config) -> Result<Self> {
+        Ok(Self {
+            tracker: ProcessTracker::new(config.processes.watch.clone()),
+            file_poller: FilePoller::new(&config.file_monitor, &config.processes.watch)?,
+        })
+    }
+}
+
+impl FileMonitorBackend for SystemFileMonitorBackend {
+    fn refresh_processes(&mut self) -> Vec<ProcessInfo> {
+        self.tracker.refresh()
+    }
+
+    fn poll_new_files(&mut self, pid: i32) -> Result<Vec<PathBuf>> {
+        self.file_poller.poll_new_files(pid)
+    }
+}
+
+impl DecisionProvider for AlertDispatcher {
+    fn request_decision(&self, alert: &crate::alert::FileAlert) -> crate::alert::DecisionOutcome {
+        AlertDispatcher::request_decision(self, alert)
+    }
+}
+
+struct OsProcessController;
+
+impl ProcessController for OsProcessController {
+    fn stop(&self, pid: i32) -> Result<()> {
+        crate::control::stop_process(pid)
+    }
+
+    fn resume(&self, pid: i32) -> Result<()> {
+        crate::control::resume_process(pid)
+    }
+
+    fn kill(&self, pid: i32) -> Result<()> {
+        crate::control::kill_process(pid)
+    }
 }
 
 #[tokio::main]
@@ -88,18 +147,47 @@ async fn main() -> Result<()> {
         config.daemon.log_rotation_keep_files,
     )?;
 
-    skill_guard_common::runtime::check_privileges("skill-guard-file-daemon")?;
+    let scanner = FileScanner::from_config(&config.file_monitor);
 
+    if let Some(simulation_path) = args.simulate_path.as_deref() {
+        info!(scenario = %simulation_path.display(), "running file simulation scenario");
+        let report = simulation::run(
+            simulation_path,
+            &scanner,
+            config.notifications.cooldown_seconds,
+            deny_action,
+        )?;
+        info!(
+            ticks = report.ticks_processed,
+            alerts = report.alerts.len(),
+            control_actions = report.control_actions.len(),
+            "file simulation completed"
+        );
+        for alert in report.alerts {
+            info!(
+                pid = alert.pid,
+                process = %alert.process_name,
+                file = %alert.file_path.display(),
+                matches = ?alert.matches,
+                "simulation file alert"
+            );
+        }
+        for action in report.control_actions {
+            info!(action, "simulation process-control action");
+        }
+        return Ok(());
+    }
+
+    skill_guard_common::runtime::check_privileges("skill-guard-file-daemon")?;
     info!(processes = ?config.processes.watch, "skill-guard file daemon starting");
 
-    let mut tracker = ProcessTracker::new(config.processes.watch.clone());
-    let mut file_poller = FilePoller::new(&config.file_monitor, &config.processes.watch)?;
-    let scanner = FileScanner::from_config(&config.file_monitor);
+    let mut backend = SystemFileMonitorBackend::new(&config)?;
     let dispatcher = AlertDispatcher::new(
         config.notifications.enabled,
         Duration::from_secs(config.notifications.decision_timeout_seconds),
         timeout_decision,
     );
+    let controller = OsProcessController;
     let mut state = DaemonState::new(config.notifications.cooldown_seconds);
 
     let poll_duration = Duration::from_millis(config.daemon.poll_interval_ms);
@@ -114,13 +202,13 @@ async fn main() -> Result<()> {
     loop {
         tokio::select! {
             _ = poll_timer.tick() => {
-                if let Err(error) = poll_cycle(
-                    &mut tracker,
-                    &mut file_poller,
+                if let Err(error) = engine::poll_cycle(
+                    &mut backend,
                     &scanner,
                     &dispatcher,
+                    &controller,
                     &mut state,
-                    &config,
+                    config.file_monitor.enabled,
                     deny_action,
                 ) {
                     error!(error = %error, "poll cycle error");
@@ -137,110 +225,4 @@ async fn main() -> Result<()> {
 
     info!("skill-guard file daemon stopped");
     Ok(())
-}
-
-fn poll_cycle(
-    tracker: &mut ProcessTracker,
-    file_poller: &mut FilePoller,
-    scanner: &FileScanner,
-    dispatcher: &AlertDispatcher,
-    state: &mut DaemonState,
-    config: &Config,
-    deny_action: DenyAction,
-) -> Result<()> {
-    let processes = tracker.refresh();
-    state.update_processes(processes);
-
-    if !config.file_monitor.enabled {
-        return Ok(());
-    }
-
-    let pids: Vec<(i32, String)> = state
-        .processes
-        .iter()
-        .map(|(pid, process)| (*pid, process.name.clone()))
-        .collect();
-
-    for (pid, process_name) in pids {
-        let newly_opened = match file_poller.poll_new_files(pid) {
-            Ok(files) => files,
-            Err(error) => {
-                trace!(pid, error = %error, "failed to poll newly opened files for pid");
-                continue;
-            }
-        };
-
-        for path in newly_opened {
-            if !scanner.should_scan(&path) {
-                continue;
-            }
-
-            let scan = match scanner.scan_file(&path) {
-                Ok(result) => result,
-                Err(error) => {
-                    trace!(pid, file = %path.display(), error = %error, "failed to scan file");
-                    continue;
-                }
-            };
-
-            if scan.matches.is_empty() {
-                continue;
-            }
-
-            if !state.should_alert(pid, &path) {
-                continue;
-            }
-
-            if let Err(error) = control::stop_process(pid) {
-                trace!(pid, error = %error, "failed to stop process before decision prompt");
-                continue;
-            }
-
-            let alert = FileAlert {
-                pid,
-                process_name: process_name.clone(),
-                file_path: path.clone(),
-                matches: scan.matches,
-                bytes_scanned: scan.bytes_scanned,
-                truncated: scan.truncated,
-            };
-
-            let decision_outcome = dispatcher.request_decision(&alert);
-            let enforcement_action = apply_decision(pid, decision_outcome.decision, deny_action)?;
-            alert::log_alert::emit_decision_audit(&alert, decision_outcome, enforcement_action);
-
-            info!(
-                pid,
-                file = %path.display(),
-                decision = ?decision_outcome.decision,
-                source = ?decision_outcome.source,
-                enforcement_action,
-                "processed user decision for suspicious file"
-            );
-        }
-    }
-
-    Ok(())
-}
-
-fn apply_decision(pid: i32, decision: Decision, deny_action: DenyAction) -> Result<&'static str> {
-    match decision {
-        Decision::Approve => {
-            control::resume_process(pid)?;
-            Ok("resumed")
-        }
-        Decision::Deny => match deny_action {
-            DenyAction::Kill => {
-                if let Err(error) = control::kill_process(pid) {
-                    warn!(pid, error = %error, "failed to kill denied process");
-                    return Ok("kill-failed");
-                }
-                Ok("killed")
-            }
-            DenyAction::KeepStopped => {
-                info!(pid, "deny action selected: process will remain stopped");
-                Ok("kept-stopped")
-            }
-        },
-    }
 }
