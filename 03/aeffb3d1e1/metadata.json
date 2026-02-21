@@ -1,0 +1,37 @@
+{
+  "cli_version": "0.4.5",
+  "checkpoint_id": "03aeffb3d1e1",
+  "strategy": "manual-commit",
+  "branch": "main",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "Cargo.toml",
+    "crates/skill-guard-daemon/Cargo.toml",
+    "crates/skill-guard-daemon/src/alert/mod.rs",
+    "crates/skill-guard-daemon/src/config.rs",
+    "crates/skill-guard-daemon/src/logging.rs",
+    "crates/skill-guard-daemon/src/main.rs",
+    "crates/skill-guard-daemon/src/monitor/socket_poller.rs",
+    "crates/skill-guard-daemon/src/policy/mod.rs",
+    "crates/skill-guard-daemon/src/policy/risk.rs",
+    "crates/skill-guard-daemon/src/policy/rules.rs",
+    "crates/skill-guard-types/src/connection.rs",
+    "crates/skill-guard-types/src/process.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/03/aeffb3d1e1/0/metadata.json",
+      "transcript": "/03/aeffb3d1e1/0/full.jsonl",
+      "context": "/03/aeffb3d1e1/0/context.md",
+      "content_hash": "/03/aeffb3d1e1/0/content_hash.txt",
+      "prompt": "/03/aeffb3d1e1/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 112,
+    "cache_creation_tokens": 63443,
+    "cache_read_tokens": 4528282,
+    "output_tokens": 9319,
+    "api_call_count": 112
+  }
+}
